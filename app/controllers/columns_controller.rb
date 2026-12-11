@@ -614,7 +614,7 @@ class ColumnsController < ApplicationController
   # 統合・削除した記事の旧URLは、残す記事へ301で転送する（config/column_redirects.yml）
   def redirect_retired_column!
     return if columns_manage_view?
-    return unless request.get?
+    return unless request.get? || request.head?
 
     target_slug = ColumnRedirects.target_for(params[:id])
     return unless target_slug
