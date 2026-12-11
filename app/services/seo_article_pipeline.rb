@@ -1,0 +1,1044 @@
+# frozen_string_literal: true
+
+require "net/http"
+require "json"
+require "nokogiri"
+
+# 通常モード（default）の親記事・子記事を生成する新パイプライン。
+#
+#   1. Web調査   : 上位記事の傾向と、出典URL付きの事実を集める（Responses API + web_search）
+#   2. 構成設計  : 検索意図・結論・見出し・使う事実・目標文字数を決める
+#   3. 一括執筆  : 記事全体を1回で書く（セクション別生成による重複・水増しを防ぐ）
+#   4. 文字数調整: 上限を超えたときだけ圧縮する
+#   5. 採点と書き直し: 既存の品質評価で採点し、基準未満なら弱点を直して書き直す（上限あり）
+#   6. 参考資料  : 本文中の [F1] を番号に置き換え、出典一覧を末尾に付ける
+#
+#   ・上位記事の本文（見出し・文字数）を実際に取得し、構成に反映する
+#   ・ジャンルに登録した「自社だけが持つ情報」を最優先で使う
+#
+# ENV（.env）
+#   ARTICLE_PIPELINE=legacy          旧生成（GptPillarGenerator / GptArticleGenerator）に戻す
+#   ARTICLE_WRITER_MODEL             構成・執筆・書き直しのモデル（既定: gemini-3.8-flash。claude- で始まると Anthropic API、gemini- で始まると Gemini API）
+#   ARTICLE_RESEARCH_MODEL           Web調査のモデル（OpenAI。既定: gpt-5.4-nano）
+#   ARTICLE_WEB_RESEARCH=false       Web調査を止める
+#   ARTICLE_RESEARCH_MAX_SEARCHES    1記事あたりの検索回数上限（既定: 3）
+#   ARTICLE_COMPETITOR_PAGES         取得する上位記事の数（既定: 5、0で取得しない）
+#   ARTICLE_MIN_SCORE                書き直しの基準点（既定: 75）
+#   ARTICLE_MAX_REWRITES             書き直しの上限回数（既定: 2）
+#   ARTICLE_REASONING_EFFORT         gpt-5系の推論量 low / medium / high（既定: medium）
+class SeoArticlePipeline
+  class GenerationCancelledError < StandardError; end
+
+  CHAT_URL = "https://api.openai.com/v1/chat/completions"
+  RESPONSES_URL = "https://api.openai.com/v1/responses"
+  ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+  GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/%<model>s:generateContent"
+  DEFAULT_WRITER_MODEL = "gemini-3.8-flash"
+  FALLBACK_WRITER_MODEL = "gpt-5.4-nano"
+  # 上位記事の見出しのうち、本文ではない欄（関連記事・宣伝・SNSなど）
+  NON_CONTENT_HEADING = /関連(する)?(記事|コラム|サービス)|よく読まれ|人気記事|おすすめ記事|SNS|この記事は以下|トレンド|おまかせください|ご相談|お問い合わせ|メルマガ|カテゴリ|タグ|著者|監修者|プロフィール/
+  PAGE_USER_AGENT = "Mozilla/5.0 (compatible; DrafityResearchBot/1.0; +https://drafity.pro)"
+
+  # 日本語は文字数、英語は語数
+  LENGTH_TARGETS = {
+    ja: { "child" => 2_500..4_000, "pillar" => 4_000..6_500 },
+    en: { "child" => 1_100..1_800, "pillar" => 1_800..2_800 }
+  }.freeze
+
+  BANNED_PHRASES = %w[いかがでしたか この記事では 本記事では 今回は].freeze
+
+  class << self
+    def enabled?
+      ENV.fetch("ARTICLE_PIPELINE", "v2").to_s.strip.downcase != "legacy"
+    end
+
+    def writer_model
+      model = ENV["ARTICLE_WRITER_MODEL"].presence || DEFAULT_WRITER_MODEL
+      # Claude を指定していても ANTHROPIC_API_KEY が無ければ OpenAI で書く
+      return FALLBACK_WRITER_MODEL if anthropic_model?(model) && ENV["ANTHROPIC_API_KEY"].blank?
+      return FALLBACK_WRITER_MODEL if gemini_model?(model) && ENV["GEMINI_API_KEY"].blank?
+
+      model
+    end
+
+    def research_model
+      model = ENV["ARTICLE_RESEARCH_MODEL"].presence || "gpt-5.4-nano"
+      anthropic_model?(model) || gemini_model?(model) ? "gpt-5.4-nano" : model # Web調査は OpenAI の web_search を使う
+    end
+
+    def anthropic_model?(model)
+      model.to_s.start_with?("claude")
+    end
+
+    def gemini_model?(model)
+      model.to_s.start_with?("gemini")
+    end
+
+    def competitor_page_limit
+      value = ENV.fetch("ARTICLE_COMPETITOR_PAGES", "5").to_i
+      value.clamp(0, 8)
+    end
+
+    def min_score
+      ENV.fetch("ARTICLE_MIN_SCORE", "75").to_f
+    end
+
+    def max_rewrites
+      ENV.fetch("ARTICLE_MAX_REWRITES", "2").to_i.clamp(0, 2)
+    end
+
+    def web_research?
+      ENV.fetch("ARTICLE_WEB_RESEARCH", "true").to_s.strip.downcase != "false"
+    end
+
+    def max_searches
+      value = ENV.fetch("ARTICLE_RESEARCH_MAX_SEARCHES", "3").to_i
+      value.positive? ? [value, 8].min : 3
+    end
+
+    def reasoning_effort
+      value = ENV["ARTICLE_REASONING_EFFORT"].to_s.strip.downcase
+      %w[minimal low medium high].include?(value) ? value : "medium"
+    end
+
+    # ==========================================================
+    # 入口
+    # ==========================================================
+    def generate!(column)
+      raise "タイトルが空です" if column.title.blank?
+
+      ensure_not_cancelled!(column)
+      # 1日の利用上限に達している間は、調査などの費用をかけずにすぐ止める
+      if gemini_model?(writer_model) && GenerationQuota.exhausted?
+        raise GenerationQuota::ExceededError, GenerationQuota.notice_message
+      end
+      lang = GptGenerationLocale.english? ? :en : :ja
+      type = column.article_type.to_s == "pillar" ? "pillar" : "child"
+      genre = resolve_genre(column, lang)
+      context = industry_context(genre)
+
+      insights = original_insights(genre, column)
+      related = related_articles(column, type)
+
+      ensure_not_cancelled!(column)
+      research = web_research? ? research(column, genre, context, lang) : empty_research
+      research[:competitors] = competitor_pages(research[:top_results], column, genre)
+
+      ensure_not_cancelled!(column)
+      brief = build_brief(column, type, genre, context, research, lang, insights)
+      raise ColumnBodyGenerator::EmptyOutputError, "記事構成の生成に失敗しました（#{last_error}）" if brief.nil?
+
+      ensure_not_cancelled!(column)
+      prompt = writing_prompt(column, type, brief, research, lang, insights, related)
+      raw = write_article(column, prompt)
+      raise ColumnBodyGenerator::EmptyOutputError, "本文の生成に失敗しました（#{last_error}）" if raw.blank?
+
+      ensure_not_cancelled!(column)
+      raw = enforce_length(raw, brief, type, lang)
+
+      # 採点 → 基準未満なら書き直し（最大 max_rewrites 回）。一番点数の高い版を採用する
+      best = nil
+      rewrites = 0
+      loop do
+        body = finalize_body(raw, research, type, lang, brief)
+        evaluation = evaluate(column, body, brief)
+        score = evaluation&.dig(:overall_score).to_f
+        Rails.logger.info("[SeoArticlePipeline] score=#{score} rewrite=#{rewrites} column_id=#{column.id}")
+        best = { body: body, evaluation: evaluation, score: score } if best.nil? || score > best[:score]
+        break if evaluation.nil? || score >= min_score || rewrites >= max_rewrites
+
+        ensure_not_cancelled!(column)
+        rewritten = rewrite_article(column, prompt, raw, evaluation)
+        break if rewritten.blank?
+
+        raw = enforce_length(rewritten, brief, type, lang)
+        rewrites += 1
+      end
+
+      body = best[:body]
+      if GptGenerationLocale.failed_output?(body) || body.scan(/^## /).size < 3
+        raise ColumnBodyGenerator::EmptyOutputError, "本文の生成に失敗しました（見出し構成が不足しています）"
+      end
+
+      ensure_not_cancelled!(column)
+      save!(column, type, genre, brief, body, best[:evaluation])
+      Rails.logger.info(
+        "[SeoArticlePipeline] completed column_id=#{column.id} chars=#{measure(body, lang)} score=#{best[:score]} " \
+        "rewrites=#{rewrites} facts=#{research[:facts].size} competitors=#{research[:competitors].size} " \
+        "insights=#{insights.size} model=#{writer_model}"
+      )
+      true
+    end
+
+    def ensure_not_cancelled!(column)
+      return unless column.id && GenerateColumnBodyJob.cancelled?(column.id)
+
+      raise GenerationCancelledError, "記事生成がユーザー操作で停止されました"
+    end
+
+    def last_error
+      Thread.current[:seo_article_pipeline_error].presence || "原因不明"
+    end
+
+    # ==========================================================
+    # ジャンル・業界情報
+    # ==========================================================
+    def resolve_genre(column, lang)
+      client = column.client
+      code =
+        if GenreRegistry.genre_entry(column.genre, client: client)
+          GenreRegistry.resolve_key(column.genre, client: client).presence || column.genre.to_s
+        elsif (from_ja = GenreRegistry.from_ja(column.genre))
+          from_ja
+        else
+          GptArticleGenerator.detect_genre_code([column.keyword, column.title].compact.join(" "))
+        end
+
+      genre_data = GenreRegistry.genre_entry(code, client: client) || {}
+      sub_key = GenreRegistry.resolve_sub_category_key(column, code, client: client)
+      sub_data = sub_key.present? ? genre_data.dig(:sub_categories, sub_key.to_sym) : nil
+      genre_data, sub_data = GenreRegistry.for_generation(genre_data, sub_data, locale: lang)
+      category = genre_data[:ja] || GenreRegistry.to_ja(code, client: client) || "その他"
+
+      { code: code, sub_key: sub_key, genre_data: genre_data || {}, sub_data: sub_data, category: category }
+    end
+
+    # ジャンルに登録された「自社だけが持つ情報」を1行1項目で返す
+    def original_insights(genre, column)
+      record = GenreRegistry.service_genre_record_for(genre[:code], client: column.client)
+      return [] unless record&.has_attribute?(:original_insights)
+
+      record.original_insights.to_s.split(/\r?\n+/)
+            .map { |line| line.strip.sub(/\A[-・*●]\s*/, "") }
+            .reject(&:blank?)
+            .first(30)
+            .each_with_index.map { |text, i| { id: "I#{i + 1}", text: text.truncate(300) } }
+    rescue StandardError => e
+      Rails.logger.warn("[SeoArticlePipeline] insights unavailable: #{e.message}")
+      []
+    end
+
+    # 本文で自然に触れてよい関連記事（親・同じ親の記事）。リンクは表示時に付ける
+    def related_articles(column, type)
+      return [] if column.id.blank? && column.try(:parent_id).blank?
+
+      rows = []
+      if type == "child" && column.try(:parent_id).present?
+        parent = Column.find_by(id: column.parent_id)
+        rows << parent if parent
+        rows.concat(Column.where(parent_id: column.parent_id).where.not(id: column.id).limit(15).to_a)
+      elsif type == "pillar" && column.id.present?
+        rows.concat(Column.where(parent_id: column.id).limit(20).to_a)
+      end
+      rows.filter_map do |c|
+        next if c.title.blank?
+
+        { title: c.title, keyword: c.keyword.to_s.strip.presence }
+      end
+    rescue StandardError
+      []
+    end
+
+    def industry_context(genre)
+      GptArticleGenerator.build_industry_context(genre[:genre_data], genre[:sub_data])
+    end
+
+    # ==========================================================
+    # 1. Web調査
+    # ==========================================================
+    def empty_research
+      { main_keyword: nil, related_keywords: [], search_intent: nil, reader_questions: [],
+        competitor_patterns: [], content_gaps: [], facts: [], top_results: [], competitors: [] }
+    end
+
+    def research(column, genre, context, lang)
+      prompt = research_prompt(column, genre, context, lang)
+      tool = { type: "web_search" }
+      tool[:user_location] = { type: "approximate", country: "JP" } if lang == :ja
+
+      payload = {
+        model: research_model,
+        input: prompt,
+        tools: [tool],
+        max_tool_calls: max_searches,
+        include: ["web_search_call.action.sources"]
+      }
+      payload[:reasoning] = { effort: "low" } if reasoning_model?(research_model)
+
+      res = post_json(RESPONSES_URL, payload, read_timeout: 300)
+      return empty_research unless res
+
+      text, urls = extract_responses_output(res)
+      data = parse_json_object(text)
+      return empty_research unless data.is_a?(Hash)
+
+      allowed_hosts = urls.map { |u| host_of(u) }.compact.uniq
+      facts = Array(data["facts"]).filter_map.with_index do |f, i|
+        next unless f.is_a?(Hash)
+
+        url = f["source_url"].to_s.strip
+        next unless url.match?(%r{\Ahttps?://}i)
+        # 実際に検索で取得したサイトの出典だけを残す（URLの作り話を防ぐ）
+        next unless allowed_hosts.include?(host_of(url))
+        next if f["fact"].to_s.strip.blank?
+
+        {
+          id: "F#{i + 1}",
+          fact: f["fact"].to_s.strip.truncate(300),
+          source_title: f["source_title"].to_s.strip.presence || host_of(url),
+          source_url: url
+        }
+      end.first(12)
+
+      {
+        main_keyword: data["main_keyword"].to_s.strip.presence,
+        related_keywords: Array(data["related_keywords"]).map(&:to_s).reject(&:blank?).first(8),
+        search_intent: data["search_intent"].to_s.strip.presence,
+        reader_questions: Array(data["reader_questions"]).map(&:to_s).reject(&:blank?).first(8),
+        competitor_patterns: Array(data["competitor_patterns"]).map(&:to_s).reject(&:blank?).first(8),
+        content_gaps: Array(data["content_gaps"]).map(&:to_s).reject(&:blank?).first(6),
+        facts: facts,
+        top_results: Array(data["top_results"]).filter_map do |r|
+          url = r.is_a?(Hash) ? r["url"].to_s.strip : r.to_s.strip
+          next unless url.match?(%r{\Ahttps?://}i) && allowed_hosts.include?(host_of(url))
+
+          { title: (r.is_a?(Hash) ? r["title"].to_s.strip : ""), url: url }
+        end.uniq { |r| r[:url] }.first(8),
+        competitors: []
+      }
+    rescue => e
+      remember_error!("research: #{e.class}: #{e.message}")
+      Rails.logger.warn("[SeoArticlePipeline] research failed column_id=#{column.id} #{e.message}")
+      empty_research
+    end
+
+    def research_prompt(column, genre, context, lang)
+      language_line = lang == :en ? "English-language search results (US/global)" : "日本語の検索結果（日本のGoogle）"
+      <<~PROMPT
+        あなたはSEO編集部のリサーチ担当です。web_searchで#{language_line}を調べ、最後にJSONだけを返してください。
+
+        【記事タイトル】
+        #{column.title}
+
+        【指定キーワード】
+        #{column.keyword.presence || "（未指定。タイトルから決める）"}
+
+        【業界】
+        #{genre[:category]}
+        #{context}
+
+        【手順】
+        1. タイトルから、読者が実際に検索する語句（メインキーワード）を1つ決める。指定キーワードがあればそれを使う
+        2. その語句で検索し、上位ページが答えている疑問、共通する見出し、上位ページに足りない情報を整理する
+        3. 記事に使える事実（定義・制度・法令・公式の数値・料金の公表値・手順など）を出典URL付きで5〜10件集める。費用・相場が問われるテーマでは、具体的な金額の目安を必ず含める
+           - source_title には発行元（組織名）を必ず含める
+           - 記事テーマそのものについての事実を集める。テーマより広い対象（例: 海外SEOの記事で国内SEO全般の費用）の数値を使う場合は、fact の文中に対象を明記する
+           - 官公庁、業界団体、公式ドキュメント、一次調査を優先する
+           - 他社ブログやまとめ記事の意見は事実として扱わない
+           - ページで確認できない内容、推測、古い年度の数値を最新のように書くことは禁止
+        4. 出典URLは実際に開いたページのURLをそのまま書く
+        5. メインキーワードの検索結果で上位に表示されたページ（広告・動画・SNSを除く記事ページ）を、表示順に最大8件 top_results に入れる
+
+        【出力（JSONのみ）】
+        {
+          "main_keyword": "検索語句",
+          "related_keywords": ["関連語句"],
+          "search_intent": "検索する人が知りたいこと・次にしたいこと（1〜2文）",
+          "reader_questions": ["読者の具体的な疑問"],
+          "competitor_patterns": ["上位ページに共通する内容"],
+          "content_gaps": ["上位ページに足りない、または浅い内容"],
+          "facts": [
+            { "fact": "事実（数値・年・条件を含めて1〜2文）", "source_title": "ページ名・発行元", "source_url": "https://..." }
+          ],
+          "top_results": [ { "title": "ページタイトル", "url": "https://..." } ]
+        }
+      PROMPT
+    end
+
+    def extract_responses_output(res)
+      texts = []
+      urls = []
+
+      Array(res["output"]).each do |item|
+        case item["type"]
+        when "message"
+          Array(item["content"]).each do |part|
+            next unless part["type"] == "output_text"
+
+            texts << part["text"].to_s
+            Array(part["annotations"]).each do |a|
+              urls << a["url"] if a["type"] == "url_citation" && a["url"].present?
+            end
+          end
+        when "web_search_call"
+          Array(item.dig("action", "sources")).each do |src|
+            urls << src["url"] if src.is_a?(Hash) && src["url"].present?
+          end
+        end
+      end
+
+      texts << res["output_text"].to_s if texts.empty? && res["output_text"].present?
+      [texts.join("\n"), urls.uniq]
+    end
+
+    # ==========================================================
+    # 2. 構成設計
+    # ==========================================================
+    def build_brief(column, type, genre, context, research, lang, insights = [])
+      range = LENGTH_TARGETS.fetch(lang).fetch(type)
+      prompt = brief_prompt(column, type, genre, context, research, lang, range, insights)
+
+      2.times do
+        res = chat(prompt, json: true, max_tokens: 6_000)
+        data = parse_json_object(res)
+        next unless data.is_a?(Hash)
+
+        outline = Array(data["outline"]).select { |h| h.is_a?(Hash) && h["h2"].to_s.strip.present? }
+        next if outline.size < 3
+
+        data["outline"] = outline
+        target = data["target_length"].to_i
+        data["target_length"] = target.between?(range.min, range.max) ? target : ((range.min + range.max) / 2)
+        data["faq"] = Array(data["faq"]).select { |f| f.is_a?(Hash) && f["q"].present? }.first(4)
+        return data
+      end
+
+      nil
+    end
+
+    def brief_prompt(column, type, genre, context, research, lang, range, insights = [])
+      unit = lang == :en ? "語（words）" : "文字"
+      h2_range = type == "pillar" ? "5〜7" : "3〜5"
+      parent = column.respond_to?(:parent) ? column.parent : nil
+      children = type == "pillar" ? Column.where(parent_id: column.id, article_type: "child").pluck(:title) : []
+      siblings = parent ? Column.where(parent_id: parent.id).where.not(id: column.id).limit(25).pluck(:title) : []
+
+      <<~PROMPT
+        あなたはSEOに強い専門メディアの編集長です。下記の調査結果をもとに、検索上位を狙う記事の設計書をJSONで作ってください。
+
+        【記事タイトル（変更しない）】
+        #{column.title}
+
+        【記事の種類】
+        #{type == "pillar" ? "親記事（テーマ全体を整理するまとめ記事。細部は子記事に任せる）" : "子記事（1つの疑問に深く答える記事）"}
+        #{parent ? "親記事: #{parent.title}" : ""}
+        #{siblings.present? ? "同じ親の他の記事（内容を重ねない）:\n#{siblings.map { |t| "- #{t}" }.join("\n")}" : ""}
+        #{children.present? ? "子記事（詳細はここで扱うため概要に留める）:\n#{children.map { |t| "- #{t}" }.join("\n")}" : ""}
+
+        【指定キーワード】
+        #{column.keyword.presence || research[:main_keyword] || "（タイトルから決める）"}
+
+        【調査結果】
+        検索意図: #{research[:search_intent] || "（調査なし。タイトルから推定）"}
+        関連語句: #{research[:related_keywords].join("、")}
+        読者の疑問:
+        #{bullet(research[:reader_questions])}
+        上位ページに共通する内容:
+        #{bullet(research[:competitor_patterns])}
+        上位ページに足りない内容（独自性の源）:
+        #{bullet(research[:content_gaps])}
+        使える事実:
+        #{facts_block(research[:facts])}
+
+        【上位記事の実際の構成（検索上位のページから取得）】
+        #{competitors_block(research[:competitors])}
+
+        【自社だけが持つ情報（事実。他サイトに無い価値なので最優先で使う）】
+        #{insights_block(insights)}
+
+        【業界情報】
+        #{genre[:category]}
+        #{context}
+
+        【記事テーマ・追加指示】
+        #{column.prompt.presence || "なし"}
+
+        【設計ルール】
+        - 検索した人が最初に知りたい答えを先に置き、見出しは読者が疑問を持つ順に並べる
+        - H2は#{h2_range}個。各H2は別々の疑問に答える。同じ主張の言い換えは禁止
+        - H2・H3にはメインキーワードか関連語句を不自然にならない範囲で含める。検索語句の空白区切りのまま（例:「海外SEO 始め方」）見出しに入れず、自然な日本語にする（例:「海外SEOの始め方」）
+        - H2・H3は1つ30字程度まで
+        - 上位ページに共通する内容は網羅しつつ、足りない内容を最低1つのH2で扱う
+        - 上位記事の実際の構成で、複数の記事が扱っている論点は必ず扱う。どの上位記事にも無い論点を最低1つ入れ、gaps に書く
+        - 自社だけが持つ情報は、関係するH2に insights としてIDで割り当てる（関係が無ければ使わない）
+        - 業界構造や一般論の解説だけのH2は作らない
+        - 各H2に使う事実のIDを facts に入れる（無ければ空配列）。同じ事実を複数のH2に割り当てない
+        - 各H2のH3は0〜3個。H3が無くても答えられる見出しには付けない
+        - 検索意図が費用・相場・期間など数値を求める場合、数値の事実を使う見出しを最初のH2にする
+        - 見出しは日本語で書き、不要な英単語を混ぜない
+        - format は text / table / checklist / steps のどれか。比較は table、確認項目は checklist、手順は steps
+        - target_length は#{range.min}〜#{range.max}#{unit}の範囲で、上位記事の文字数も参考に、検索意図に答えるのに必要な最小限の長さにする
+        - faq は本文で扱わない細かい疑問を2〜4個
+        - description は全角80〜120字。メインキーワードを自然な日本語にして前半に入れ、記事で分かることを具体的に書く
+        - slug は英小文字のケバブケースで4語以上
+        - JSON以外は出力しない
+
+        【出力】
+        {
+          "keyword": "メインキーワード",
+          "related_keywords": ["関連語句"],
+          "search_intent": "検索意図",
+          "answer": "タイトルの疑問に対する結論（2文以内）",
+          "description": "meta description",
+          "slug": "english-kebab-case-slug",
+          "target_length": #{(range.min + range.max) / 2},
+          "outline": [
+            { "h2": "見出し", "h3": ["小見出し"], "answers": "この見出しで答える疑問", "facts": ["F1"], "insights": ["I1"], "format": "text" }
+          ],
+          "gaps": ["上位記事に無く、この記事で扱う論点"],
+          "faq": [ { "q": "質問", "a": "回答の要点" } ]
+        }
+      PROMPT
+    end
+
+    # ==========================================================
+    # 3. 一括執筆
+    # ==========================================================
+    def write_article(column, prompt)
+      2.times do
+        text = chat(prompt, json: false, max_tokens: 20_000, timeout: 420)
+        text = clean_model_text(text, column.title)
+        return text if text.present? && text.scan(/^## /).size >= 3
+      end
+
+      nil
+    end
+
+    def writing_prompt(column, type, brief, research, lang, insights = [], related = [])
+      target = brief["target_length"].to_i
+      max = (target * 1.15).round
+      unit = lang == :en ? "words" : "字"
+      language_rule = lang == :en ? "英語（自然なアメリカ英語）で書く。文字数は語数で数える" : "日本語で書く。です・ます調"
+      facts_by_id = research[:facts].index_by { |f| f[:id] }
+      insights_by_id = insights.index_by { |i| i[:id] }
+
+      outline_text = brief["outline"].map.with_index(1) do |h, i|
+        fact_lines = Array(h["facts"]).filter_map { |id| facts_by_id[id.to_s] }.map { |f| "   使う事実 #{f[:id]}: #{f[:fact]}" }
+        h3_lines = Array(h["h3"]).map { |t| "   ### #{t.to_s.strip}" }
+        [
+          "【見出し#{i}】",
+          "   ## #{h["h2"]}",
+          *h3_lines,
+          "   答える疑問: #{h["answers"]}",
+          "   形式: #{h["format"].presence || "text"}",
+          *fact_lines,
+          *Array(h["insights"]).filter_map { |id| insights_by_id[id.to_s] }.map { |ins| "   自社情報 #{ins[:id]}: #{ins[:text]}" }
+        ].join("\n")
+      end.join("\n")
+
+      faq_text = brief["faq"].map { |f| "- #{f["q"]}（要点: #{f["a"]}）" }.join("\n")
+
+      <<~PROMPT
+        設計書どおりに記事本文をMarkdownで執筆してください。
+
+        【タイトル】#{column.title}
+        【メインキーワード】#{brief["keyword"]}
+        【関連語句】#{Array(brief["related_keywords"]).join("、")}
+        【検索意図】#{brief["search_intent"]}
+        【結論】#{brief["answer"]}
+
+        【構成】
+        #{outline_text}
+
+        【よくある質問に入れる項目】
+        #{faq_text.presence || "- 本文で扱わない細かい疑問を2つ"}
+
+        【使える事実（出典確認済み。これ以外の数値・割合・金額・年・統計・制度名は書かない）】
+        #{facts_block(research[:facts])}
+
+        【自社だけが持つ情報（事実。構成で割り当てた見出しで必ず使う）】
+        #{insights_block(insights)}
+
+        【上位記事に無く、この記事で扱う論点（独自性）】
+        #{bullet(brief["gaps"])}
+
+        【関連記事（話題が重なる箇所では、そのキーワードを自然な日本語の形でそのまま使う。リンク記法は書かない）】
+        #{related.present? ? related.first(12).map { |r| "- #{r[:title]}#{r[:keyword] ? "（キーワード: #{naturalize_query(r[:keyword], [r[:keyword]])}）" : ""}" }.join("\n") : "- なし"}
+
+        【記事テーマ・追加指示】
+        #{column.prompt.presence || "なし"}
+
+        【書き方（厳守）】
+        - #{language_rule}
+        - 全体で約#{target}#{unit}、上限#{max}#{unit}。同じ内容の言い換え、一般論、前置きで字数を埋めない
+        - 冒頭（見出しなし）は#{lang == :en ? "60〜90 words" : "200〜300字"}。最初の2文で結論を言い、続けてこの記事で分かることを1文で示す
+        - 各H2の最初の1〜2文で、その見出しの答えを言い切る。その後に理由・具体例・手順・判断基準を書く
+        - 1段落は3文まで。1文は#{lang == :en ? "25 words" : "60字"}程度まで。専門用語は初出で短く説明する
+        - 見出しは構成の「## 」「### 」を1行に1つずつ、そのまま使う。複数の見出しを1行にまとめない。構成にない見出しを足さない。「# 」（H1）や目次は書かない
+        - 見出しの直後には空行を入れる。見出しの中に [F1] などのIDを書かない
+        - メインキーワードは「海外SEO 始め方」のような検索語句の形（語句の間の空白）のまま文中に書かず、「海外SEOの始め方」のように自然な日本語にして使う
+        - 冒頭の結論文には、使える事実に書かれた内容を使う場合だけIDを付ける
+        - 形式が table の見出しにはMarkdown表を1つ（ヘッダー直下に |---| 行、列数をそろえる）、checklist は「- [ ] 」、steps は番号付きリストを入れ、前後に説明文を書く
+        - 使える事実を使った文の末尾には [F1] のようにIDを付ける。同じ段落で同じIDは1回だけ付ける。IDの無い数値は書かない。数値が無い部分は「〜によって変わる」と条件で説明する
+        - 官公庁・公式ドキュメント以外（企業ブログ・調査会社など）の数値は、一般的な事実として断定せず「〇〇（発行元）の解説では〜」のように発行元を示して書く
+        - 事実の対象が記事テーマより広い場合（例: SEO全般の相場）は、文中でその対象を明記し、テーマそのものの数値のように書かない
+        - 検索意図が費用・相場・期間・件数など数値を求めている場合は、使える事実の数値を省かず、結論と該当の見出しに必ず入れる
+        - H3を置いた場合、各H3の本文は3文以上にし、1〜2文だけの薄いH3を作らない
+        - 同じ事実・同じ説明・同じ手順を2回以上書かない。前の見出しで説明した内容は「前述の〜」と短く触れるだけにする
+        - 自社だけが持つ情報は「支援の現場では」「実際の運用では」のように書き、会社名は出さない。内容を誇張・変更しない。IDは付けない
+        - 体験談、架空の事例、架空の調査、架空の専門家コメントを作らない（自社だけが持つ情報に書かれたものは使ってよい）
+        - 会社名・サービス名・問い合わせ先・料金プランなどの宣伝を書かない（宣伝は別の枠で表示される）
+        - 「〜が重要です」「〜しましょう」を連発しない。「いかがでしたか」「この記事では」「本記事では」「今回は」は使わない
+        - 構成の後に「## よくある質問」（各質問は「### 質問文」、回答は2〜3文）を書く
+        - 最後に「## まとめ」を#{lang == :en ? "80 words" : "200字"}以内で書く。要点を3つまでの箇条書きにしてよい
+        - 本文のみを出力する（前置き・説明・コードブロック禁止）
+      PROMPT
+    end
+
+    # ==========================================================
+    # 採点と書き直し
+    # ==========================================================
+    # 管理画面に表示される点数と同じ基準（EvaluateColumnQualityJob）で採点する
+    def evaluate(column, body, brief)
+      job = EvaluateColumnQualityJob.new
+      target = Struct.new(:title, :keyword, :genre, :body).new(
+        column.title, column.keyword.presence || brief["keyword"], column.genre, body
+      )
+      structure = job.send(:analyze_body_structure, body)
+      prompt = GptGenerationLocale.prepare_user_prompt(job.send(:build_evaluation_prompt, target, structure))
+      result = job.send(:parse_evaluation_response, job.send(:call_openai_api, prompt))
+      result[:overall_score].to_f.positive? ? result : nil
+    rescue StandardError => e
+      Rails.logger.warn("[SeoArticlePipeline] evaluation failed: #{e.class}: #{e.message}")
+      nil
+    end
+
+    def rewrite_article(column, writing_prompt_text, raw, evaluation)
+      axes = evaluation.dig(:metrics, :axes) || {}
+      notes = axes.map { |key, axis| "- #{key}: #{axis[:score]}/20 #{axis[:note]}" }.join("\n")
+      prompt = <<~PROMPT
+        次の記事は採点で#{evaluation[:overall_score]}点でした（基準#{min_score.round}点）。採点の指摘を直して、記事全体を書き直してください。
+
+        【採点】
+        #{notes}
+        総評: #{evaluation.dig(:metrics, :feedback)}
+
+        【直し方】
+        - 点数の低い項目の指摘に対応する箇所を重点的に直す
+        - 見出し構成は大きく変えない。[F1] などの出典IDはそのまま使う
+        - 使える事実に無い数値や事例を新しく作らない
+        - 元の執筆指示（下記）をすべて守る
+        - 書き直した記事本文のみを出力する
+
+        【元の執筆指示】
+        #{writing_prompt_text}
+
+        【書き直す記事】
+        #{raw}
+      PROMPT
+
+      text = clean_model_text(chat(prompt, json: false, max_tokens: 20_000, timeout: 420), column.title)
+      text.present? && text.scan(/^## /).size >= 3 ? text : nil
+    end
+
+    # ==========================================================
+    # 4. 文字数調整
+    # ==========================================================
+    def enforce_length(body, brief, type, lang)
+      target = brief["target_length"].to_i
+      range = LENGTH_TARGETS.fetch(lang).fetch(type)
+      limit = [(target * 1.2).round, (range.max * 1.1).round].min
+      length = measure(body, lang)
+      return body if length <= limit
+
+      unit = lang == :en ? "words" : "字"
+      prompt = <<~PROMPT
+        次の記事は長すぎます（現在約#{length}#{unit}）。約#{target}#{unit}まで縮めてください。
+
+        【縮め方】
+        - 見出し（## と ###）、表、チェックリスト、[F1] などの出典IDはそのまま残す
+        - 重複している説明、一般論、前置き、言い換えを削る。結論・具体的な条件・手順・判断基準は残す
+        - 新しい事実や数値は足さない
+        - 本文のみを出力する
+
+        【記事】
+        #{body}
+      PROMPT
+
+      shorter = clean_model_text(chat(prompt, json: false, max_tokens: 16_000, timeout: 420), nil)
+      return body if shorter.blank? || shorter.scan(/^## /).size < body.scan(/^## /).size - 1
+
+      measure(shorter, lang) < length ? shorter : body
+    end
+
+    def measure(text, lang)
+      plain = text.to_s
+                  .gsub(/^\s*\|?[\s:\-|]+\|?\s*$/, "")
+                  .gsub(/[#*`>|\[\]()_\-]/, " ")
+      if lang == :en
+        plain.split(/\s+/).count { |w| w.match?(/[A-Za-z0-9]/) }
+      else
+        plain.gsub(/\s+/, "").length
+      end
+    end
+
+    # ==========================================================
+    # 5. 仕上げ
+    # ==========================================================
+    def finalize_body(body, research, type, lang, brief = {})
+      text = GptArticleGenerator.sanitize_markdown_table(body.dup)
+      text = apply_citations(text, research[:facts], lang)
+      text = text.gsub(/[（(]\s*F\d+(?:\s*[,、]\s*F\d+)*\s*[）)]/, "") # 見出し等に残ったID
+      text = text.gsub(/^(\#{2,3} [^\n]+)\n(?!\n)/, "\\1\n\n")
+      text = text.gsub(/([^\n])\n(\#{2,3} )/, "\\1\n\n\\2")
+      if lang == :ja
+        text = remove_banned_phrases(text)
+        text = text.gsub(/。((?:［\d+］)+)[ \t　]*。?/, "\\1。") # 「。［1］」「。［1］。」→「［1］。」
+        text = dedupe_citations_per_paragraph(text)
+        keywords = [brief["keyword"], *Array(brief["related_keywords"])]
+        text = text.gsub(/^(\#{2,3} )(.+)$/) { "#{Regexp.last_match(1)}#{naturalize_query(Regexp.last_match(2), keywords)}" }
+      end
+      text = insert_toc(text) if type == "pillar"
+      text = text.gsub(/\s+id=(['"])[^'"]*\1/i, "").gsub(/\n{3,}/, "\n\n").strip
+      "#{text}\n\n{::options auto_ids=\"false\" /}"
+    end
+
+    def apply_citations(text, facts, lang)
+      by_id = facts.index_by { |f| f[:id] }
+      order = []
+
+      replaced = text.gsub(/\s*[\[［](F\d+(?:\s*[,、]\s*F\d+)*)[\]］]/) do
+        ids = Regexp.last_match(1).split(/\s*[,、]\s*/)
+        numbers = ids.filter_map do |id|
+          fact = by_id[id]
+          next unless fact
+
+          key = fact[:source_url]
+          order << key unless order.include?(key)
+          order.index(key) + 1
+        end
+        numbers.empty? ? "" : numbers.uniq.map { |n| lang == :en ? " [#{n}]" : "［#{n}］" }.join
+      end
+      replaced = replaced.gsub(/(［\d+］)\1+/, "\\1").gsub(/( \[\d+\])\1+/, "\\1")
+
+      return replaced if order.empty?
+
+      heading = lang == :en ? "References" : "参考資料"
+      refs = order.each_with_index.map do |url, i|
+        fact = facts.find { |f| f[:source_url] == url }
+        title = fact[:source_title].to_s.gsub(/[\[\]]/, "")
+        "#{i + 1}. [#{title}](#{url})"
+      end
+      "#{replaced.rstrip}\n\n## #{heading}\n\n#{refs.join("\n")}"
+    end
+
+    # 「海外SEO 始め方」のような検索語句の空白を「海外SEOの始め方」にする（見出し・descriptionのみ）
+    # 対象はキーワード（空白を含む検索語句）だけ。「海外SEO 費用 相場」→「海外SEOの費用相場」
+    def naturalize_query(text, keywords = [])
+      Array(keywords).map { |k| k.to_s.strip }.select { |k| k.match?(/\s/) }.sort_by { |k| -k.length }.reduce(text.to_s) do |acc, kw|
+        parts = kw.split(/\s+/)
+        natural = parts.first + "の" + parts.drop(1).join
+        # 空白の入り方が違う形（「海外SEO 費用相場」など）もまとめて直す
+        acc = acc.gsub(Regexp.new(parts.map { |pt| Regexp.escape(pt) }.join("[ 　]*")), natural)
+        # 先頭語の直後の空白（「海外SEO ツール費用」）も「の」でつなぐ
+        acc.gsub(/#{Regexp.escape(parts.first)}[ 　]+(?=[ぁ-んァ-ヶー一-龠])/, "#{parts.first}の")
+      end
+    end
+
+    # 同じ段落の中で同じ出典番号が何度も付いたら、最初の1つだけ残す
+    def dedupe_citations_per_paragraph(text)
+      text.split(/(\n{2,})/).map do |chunk|
+        seen = {}
+        chunk.gsub(/［(\d+)］/) { seen[Regexp.last_match(1)] ? "" : (seen[Regexp.last_match(1)] = true; Regexp.last_match(0)) }
+      end.join
+    end
+
+    def remove_banned_phrases(text)
+      text.gsub(/(この記事では|本記事では|今回は)、?/, "").gsub(/いかがでしたか[。？?]?/, "")
+    end
+
+    def insert_toc(text)
+      headings = text.scan(/^## (.+)$/).flatten.map(&:strip)
+      headings.reject! { |h| h.match?(/\A(参考資料|References)\z/) }
+      return text if headings.size < 3
+
+      toc = "## #{GptGenerationLocale.toc_heading}\n\n#{headings.map { |h| "- #{h}" }.join("\n")}\n\n"
+      index = text.index(/^## /)
+      index ? text.dup.insert(index, toc) : text
+    end
+
+    def clean_model_text(text, title)
+      return nil if text.blank?
+
+      cleaned = text.to_s.strip
+      cleaned = cleaned.sub(/\A```(?:markdown|md)?\s*\n/i, "").sub(/\n```\s*\z/, "")
+      cleaned = cleaned.sub(/\A#\s+[^\n]*\n+/, "") # H1
+      cleaned = cleaned.sub(/\A\*\*#{Regexp.escape(title)}\*\*\s*\n+/, "") if title.present?
+      cleaned = cleaned.gsub(/^## (目次|Table of Contents)\s*\n(?:\s*[-*] .*\n?)+/i, "")
+      cleaned.strip
+    end
+
+    # ==========================================================
+    # 保存
+    # ==========================================================
+    def save!(column, type, genre, brief, body, evaluation = nil)
+      attrs = {
+        body: body,
+        status: "completed",
+        genre: genre[:code],
+        keyword: column.keyword.presence || brief["keyword"].to_s.strip.presence,
+        description: (lang_ja?(column) ? naturalize_query(brief["description"].to_s.strip, [brief["keyword"], *Array(brief["related_keywords"])]) : brief["description"].to_s.strip).presence || column.description
+      }
+      attrs[:sub_genre] = genre[:sub_key] if genre[:sub_key].present? && column.has_attribute?(:sub_genre)
+      if type == "pillar"
+        attrs[:article_type] = "pillar"
+        attrs[:choice] = genre[:category]
+      end
+      if evaluation
+        attrs[:quality_score] = evaluation[:overall_score]
+        attrs[:evaluation_metrics] = evaluation[:metrics]
+      end
+      slug = Column.sanitize_seo_code(brief["slug"])
+      attrs.merge!(column.seo_code_assignment(slug)) if slug.present?
+
+      column.update!(attrs)
+    end
+
+    # ==========================================================
+    # API
+    # ==========================================================
+    def chat(prompt, json:, max_tokens:, timeout: 240)
+      model = writer_model
+      system = <<~SYSTEM
+        あなたは検索上位の常連である専門メディアの編集者兼ライターです。
+        読者の疑問に最短で正確に答え、確認できる事実だけを書きます。水増し、宣伝、作り話はしません。
+        #{json ? "出力はJSONオブジェクトのみ。" : "出力は記事本文のMarkdownのみ。"}
+      SYSTEM
+
+      return anthropic_chat(model, system, prompt, max_tokens: max_tokens, timeout: timeout) if anthropic_model?(model)
+      return gemini_chat(model, system, prompt, json: json, max_tokens: max_tokens, timeout: timeout) if gemini_model?(model)
+
+      payload = { model: model, messages: [{ role: "system", content: system }, { role: "user", content: prompt }] }
+      payload[:response_format] = { type: "json_object" } if json
+      if reasoning_model?(model)
+        payload[:reasoning_effort] = reasoning_effort
+        payload[:max_completion_tokens] = max_tokens
+      else
+        payload[:temperature] = json ? 0.3 : 0.5
+        payload[:max_tokens] = [max_tokens, 16_000].min
+      end
+
+      res = post_json(CHAT_URL, payload, read_timeout: timeout)
+      res&.dig("choices", 0, "message", "content")
+    end
+
+    def lang_ja?(_column)
+      !GptGenerationLocale.english?
+    end
+
+    def anthropic_chat(model, system, prompt, max_tokens:, timeout:)
+      payload = {
+        model: model,
+        max_tokens: [max_tokens, 32_000].min,
+        system: system,
+        messages: [{ role: "user", content: prompt }]
+      }
+      headers = { "x-api-key" => ENV["ANTHROPIC_API_KEY"].to_s, "anthropic-version" => "2023-06-01" }
+      res = post_json(ANTHROPIC_URL, payload, read_timeout: timeout, headers: headers)
+      return nil unless res
+
+      Array(res["content"]).select { |c| c["type"] == "text" }.map { |c| c["text"] }.join
+    end
+
+    def gemini_chat(model, system, prompt, json:, max_tokens:, timeout:)
+      config = { maxOutputTokens: [max_tokens + 8_000, 64_000].min } # 思考トークンも出力枠を使うため余裕を持たせる
+      config[:responseMimeType] = "application/json" if json
+      payload = {
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: config
+      }
+      headers = { "x-goog-api-key" => ENV["GEMINI_API_KEY"].to_s }
+      res = post_json(format(GEMINI_URL, model: model), payload, read_timeout: timeout, headers: headers)
+      return nil unless res
+
+      parts = Array(res.dig("candidates", 0, "content", "parts"))
+      text = parts.reject { |part| part["thought"] }.map { |part| part["text"].to_s }.join
+      remember_error!("Gemini: 空の応答（#{res.dig("candidates", 0, "finishReason")}）") if text.blank?
+      text
+    end
+
+    def reasoning_model?(model)
+      !GptGenerationLocale.sampling_parameters_supported?(model)
+    end
+
+    def post_json(url, payload, read_timeout:, headers: nil)
+      if headers.nil?
+        api_key = ENV["GPT_API_KEY"]
+        if api_key.blank?
+          remember_error!("GPT_API_KEY が設定されていません")
+          return nil
+        end
+        headers = { "Authorization" => "Bearer #{api_key}" }
+      end
+
+      uri = URI(url)
+      req = Net::HTTP::Post.new(uri)
+      req["Content-Type"] = "application/json"
+      headers.each { |k, v| req[k] = v }
+      req.body = payload.to_json
+
+      res = nil
+      3.times do |attempt|
+        res = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true, open_timeout: 20, read_timeout: read_timeout) do |http|
+          http.request(req)
+        end
+        # 1日の上限は待っても回復しないので再送しない
+        break if GenerationQuota.daily_limit_response?(res.code, res.body)
+        # 混雑（429/503/529）は少し待って再送する
+        break unless %w[429 503 529].include?(res.code.to_s) && attempt < 2
+
+        Rails.logger.warn("[SeoArticlePipeline] #{uri.host} #{res.code}, retrying")
+        sleep(5 * (attempt + 1))
+      end
+
+      if res.is_a?(Net::HTTPSuccess)
+        JSON.parse(res.body)
+      else
+        message = (JSON.parse(res.body).dig("error", "message") rescue nil) || res.body.to_s
+        if GenerationQuota.daily_limit_response?(res.code, res.body)
+          GenerationQuota.mark_exhausted!("#{uri.host} #{message.to_s.truncate(200)}")
+          raise GenerationQuota::ExceededError, GenerationQuota.notice_message
+        end
+        remember_error!("HTTP #{res.code}: #{message.to_s.truncate(300)}")
+        Rails.logger.error("[SeoArticlePipeline] API error #{uri.host} #{res.code} #{message.to_s.truncate(500)}")
+        nil
+      end
+    rescue GenerationQuota::ExceededError
+      raise
+    rescue => e
+      remember_error!("#{e.class}: #{e.message}")
+      Rails.logger.error("[SeoArticlePipeline] API exception #{e.class}: #{e.message}")
+      nil
+    end
+
+    # ==========================================================
+    # 補助
+    # ==========================================================
+    def parse_json_object(text)
+      return nil if text.blank?
+
+      raw = text.to_s.strip.sub(/\A```(?:json)?\s*/i, "").sub(/```\s*\z/, "")
+      JSON.parse(raw)
+    rescue JSON::ParserError
+      first = raw.index("{")
+      last = raw.rindex("}")
+      return nil unless first && last && last > first
+
+      begin
+        JSON.parse(raw[first..last])
+      rescue JSON::ParserError => e
+        remember_error!("JSON解析失敗: #{e.message.truncate(120)}")
+        nil
+      end
+    end
+
+    # ==========================================================
+    # 上位記事の取得（見出しと文字数）
+    # ==========================================================
+    def competitor_pages(top_results, column, genre)
+      limit = competitor_page_limit
+      return [] if limit.zero? || top_results.blank?
+
+      own_hosts = own_hosts_for(column, genre)
+      targets = top_results.reject { |r| own_hosts.include?(host_of(r[:url])) }.first(limit)
+      pages = targets.each_with_index.filter_map do |r, i|
+        page = fetch_page_outline(r[:url])
+        page&.merge(rank: i + 1, title: page[:title].presence || r[:title])
+      end
+      Rails.logger.info("[SeoArticlePipeline] competitor pages fetched=#{pages.size}/#{targets.size}")
+      pages
+    rescue StandardError => e
+      Rails.logger.warn("[SeoArticlePipeline] competitor fetch failed: #{e.message}")
+      []
+    end
+
+    def own_hosts_for(column, genre)
+      hosts = Array(genre.dig(:genre_data, :host)).map { |h| host_of("https://#{h.to_s.sub(%r{\Ahttps?://}, "")}") }
+      hosts << host_of(column.client.url) if column.client.respond_to?(:url) && column.client&.url.present?
+      hosts << "drafity.pro"
+      hosts.compact.uniq
+    end
+
+    def fetch_page_outline(url, redirects: 2)
+      uri = URI.parse(url)
+      return nil unless uri.is_a?(URI::HTTP)
+
+      res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 8, read_timeout: 12) do |http|
+        req = Net::HTTP::Get.new(uri)
+        req["User-Agent"] = PAGE_USER_AGENT
+        req["Accept-Language"] = "ja,en;q=0.8"
+        http.request(req)
+      end
+
+      if res.is_a?(Net::HTTPRedirection) && redirects.positive? && res["location"].present?
+        return fetch_page_outline(URI.join(url, res["location"]).to_s, redirects: redirects - 1)
+      end
+      return nil unless res.is_a?(Net::HTTPSuccess) && res["content-type"].to_s.include?("html")
+
+      html = res.body.to_s.byteslice(0, 3_000_000).force_encoding("UTF-8").scrub
+      parse_page_outline(html, url)
+    rescue StandardError => e
+      Rails.logger.info("[SeoArticlePipeline] page fetch skipped #{url}: #{e.class}")
+      nil
+    end
+
+    def parse_page_outline(html, url)
+      doc = Nokogiri::HTML(html)
+      doc.css("script, style, noscript, nav, header, footer, aside, form").remove
+      main = doc.at_css("article") || doc.at_css("main") || doc.at_css("body")
+      return nil unless main
+
+      headings = main.css("h2, h3").filter_map do |h|
+        text = h.text.gsub(/\s+/, " ").strip
+        next if text.blank? || text.length > 80
+        next if text.match?(NON_CONTENT_HEADING)
+
+        "#{h.name == "h2" ? "H2" : "  H3"} #{text}"
+      end.first(40)
+      return nil if headings.size < 2
+
+      {
+        url: url,
+        title: doc.at_css("title")&.text.to_s.strip.truncate(80),
+        chars: main.text.gsub(/\s+/, "").length,
+        headings: headings
+      }
+    end
+
+    def competitors_block(pages)
+      return "（取得できませんでした）" if pages.blank?
+
+      pages.map do |page|
+        "#{page[:rank]}位: #{page[:title]}（本文 約#{page[:chars]}字）\n#{page[:headings].map { |h| "  #{h}" }.join("\n")}"
+      end.join("\n\n")
+    end
+
+    def insights_block(insights)
+      return "（登録なし）" if insights.blank?
+
+      insights.map { |i| "#{i[:id]}: #{i[:text]}" }.join("\n")
+    end
+
+    def facts_block(facts)
+      return "（なし。数値・統計・制度名は書かない）" if facts.blank?
+
+      facts.map { |f| "#{f[:id]}: #{f[:fact]}（出典: #{f[:source_title]}）" }.join("\n")
+    end
+
+    def bullet(items)
+      list = Array(items)
+      list.empty? ? "- （なし）" : list.map { |i| "- #{i}" }.join("\n")
+    end
+
+    def host_of(url)
+      URI.parse(url.to_s.strip).host.to_s.downcase.sub(/\Awww\./, "").presence
+    rescue URI::InvalidURIError
+      nil
+    end
+
+    def remember_error!(message)
+      Thread.current[:seo_article_pipeline_error] = message.to_s.gsub(/sk-[A-Za-z0-9_\-]+/, "[REDACTED]")
+    end
+  end
+end

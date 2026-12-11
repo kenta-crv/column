@@ -232,6 +232,8 @@ html lang=current_locale
               .usage-progress-fill style=("width: #{usage_progress_width};")
 
       main.admin-main
+        - if (quota_notice = GenerationQuota.notice_message)
+          #generation-quota-notice.admin-flash-message.admin-flash-message--danger role="alert" = quota_notice
         - flash.each do |type, message|
           - next if message.blank?
           .admin-flash-message class="admin-flash-message--#{type == 'notice' ? 'success' : 'danger'}" role="alert"

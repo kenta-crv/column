@@ -38,6 +38,25 @@ class ColumnsHelperSeoTest < ActionView::TestCase
 
   def public_request_host
     "meetia.pro"
+
+  test "本文中のサービスURLをリンクにする" do
+    column = Struct.new(:genre).new("security_camera")
+    html = <<~HTML
+      <p>防犯カメラ一括見積（security-camera.pro／無料見積）も選択肢です。</p>
+      <p>防犯カメラ一括見積（security-camera.pro）です。</p>
+      <a href="https://security-camera.pro/">既存</a>
+      <img src="https://security-camera.pro/uploads/a.webp">
+    HTML
+
+    result = linkify_brand_host_in_html(html, column)
+
+    assert_includes result, '<a href="https://security-camera.pro/">security-camera.pro／無料見積</a>'
+    assert_includes result, '<a href="https://security-camera.pro/">security-camera.pro</a>'
+    assert_includes result, '<a href="https://security-camera.pro/">既存</a>'
+    assert_includes result, 'src="https://security-camera.pro/uploads/a.webp"'
+    assert_not_includes result, "src=\"https://<a"
+    assert_equal 3, result.scan('href="https://security-camera.pro/"').size
+  end
   end
 
   test "column_seo_description prefers stored description" do

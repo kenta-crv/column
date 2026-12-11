@@ -45,6 +45,9 @@ class TopsController < ApplicationController
       ContractMailer.send_email(contract).deliver_now
     rescue StandardError => e
       Rails.logger.error("[DevelopmentInquiry] mail failed: #{e.class}: #{e.message}")
+      @inquiry.errors.add(:base, "メール送信に失敗しました。時間をおいてもう一度お試しください。")
+      render :development, status: :unprocessable_entity
+      return
     end
 
     redirect_to development_path(sent: 1, anchor: "consult")

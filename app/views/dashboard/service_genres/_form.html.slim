@@ -60,6 +60,12 @@
       = f.text_area :strong_points, class: "form-control", rows: 4
       small.form-text = t("drafity.dashboard.genres.strong_hint")
 
+    - if service_genre.has_attribute?(:original_insights)
+      .form-group
+        = f.label :original_insights, t("drafity.dashboard.genres.original_insights")
+        = f.text_area :original_insights, class: "form-control", rows: 6, placeholder: t("drafity.dashboard.genres.ph_original_insights")
+        small.form-text = t("drafity.dashboard.genres.original_insights_hint")
+
   details.form-section.form-section--collapsible
     summary.form-section-title = t("drafity.dashboard.genres.integration")
     p.sub-categories-intro

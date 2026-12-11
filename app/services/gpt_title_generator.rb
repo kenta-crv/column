@@ -156,12 +156,18 @@ class GptTitleGenerator
          必ず「#{target_category}」のドメインに関連した範囲内で、
          かつ親タイトルの目的や提供価値から一切乖離しないこと。
 
+      6. 検索キーワード起点（最重要・SEO）:
+         各タイトルには、実際の読者がGoogleに入力する検索語句（例:「海外SEO 費用」「海外SEO キーワード調査 やり方」）を1つ決め、
+         その語句をタイトルの前半にそのまま含める。検索されない言い回し（「〜しておく理由」「〜が変わる点」など説明文調だけのタイトル）は禁止。
+         タイトルは28〜40文字を目安にし、読者が得られる答えや対象を具体的に示す。
+         各タイトルの検索語句は互いに重複させない。
+
       # 出力形式
       JSON形式のみで回答してください。余計な文字列（```json などのマークダウンやバッククォート）や解説のテキストは一切含めないでください。
       STEP1〜STEP3の思考過程は出力に含めず、最終的なタイトルのみを出力してください。
       {
         "cluster_titles": [
-          { "title": "タイトル案", "angle": "採用した切り口（例：原因分析、コスト面など）" }
+          { "title": "タイトル案", "angle": "採用した切り口（例：原因分析、コスト面など）", "keyword": "タイトルに含めた検索語句" }
         ]
       }
     PROMPT
@@ -276,13 +282,18 @@ class GptTitleGenerator
          Stay within the "#{target_category}" domain,
          and never drift from the parent title's purpose or value proposition.
 
+      6. Search-keyword first (most important for SEO):
+         For each title, pick one query a real reader would type into Google and include it verbatim near the start of the title.
+         Do not write descriptive titles nobody searches for. Keep titles about 50–65 characters and make the answer or audience concrete.
+         Do not reuse the same query across titles.
+
       # Output format
       Reply with JSON only. Do not include markdown fences (```json), backticks, or explanatory text.
       Do not include STEP1–STEP3 reasoning — final titles only.
       All title and angle strings must be in English.
       {
         "cluster_titles": [
-          { "title": "Title idea", "angle": "Chosen angle (e.g. root-cause analysis, cost)" }
+          { "title": "Title idea", "angle": "Chosen angle (e.g. root-cause analysis, cost)", "keyword": "Search query used in the title" }
         ]
       }
     PROMPT

@@ -1,21 +1,15 @@
-<%= @contract.company%> <%= @contract.name%>様
+<%= [@contract.company, @contract.name].compact.reject { |v| v.to_s.strip.empty? }.join(" ") %> 様
 
-この度は株式会社J Workにお問い合わせ頂きありがとうございました。
+この度は Drafity 受託開発へお問い合わせいただき、ありがとうございます。
+以下の内容で受け付けました。確認のうえ、担当よりご連絡いたします。
 
-以下の内容にて承りました。内容確認し、担当者よりご連絡差し上げます。
+<% @inquiry_rows.each do |label, value| %>
+<%= label %>:
+<%= value %>
 
-何卒よろしくお願い致します。
-
---------------------------
-お名前: <%= @contract.company%> <%= @contract.name%>
-電話番号: <%= @contract.tel%>
-所在地: <%= @contract.address%>
-メールアドレス: <%= @contract.email%>
-要望:<%= @contract.message %>
---------------------------
-
+<% end %>
+---
 株式会社J Work
-Mail：info@j-work.jp
-URL：https://j-work.jp
-所在地：東京都港区浜松町２丁目２番１５号２Ｆ
-
+Mail: info@j-work.jp
+URL: https://drafity.pro/development
+所在地: 東京都港区浜松町２丁目２番１５号２Ｆ

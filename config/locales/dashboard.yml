@@ -524,6 +524,9 @@ ja:
         ph_service: '例: 株式会社リプラス'
         strong_points: 強み・訴求ポイント
         strong_hint: 親記事・子記事生成時に AI へ渡される訴求情報です。
+        original_insights: 自社だけが持つ情報（記事の独自性）
+        ph_original_insights: '例: 導入社数120社、平均2か月で公開開始。よく受ける質問「翻訳だけで順位は上がる？」。現場で多い失敗はhreflangの設定漏れ。'
+        original_insights_hint: 実績の数値、事例、よく受ける質問、現場で分かったことを書いてください。記事を書くときに最優先で使い、他サイトにない内容にします。事実だけを書いてください。
         integration: 連携設定（任意）
         integration_hint: 記事生成のみの場合は空欄のままで問題ありません。保存時にアクセス中のドメインが自動で登録されます。
         hosts: ホスト（ドメイン）
@@ -1320,6 +1323,9 @@ en:
         ph_service: e.g. Acme Inc.
         strong_points: Strengths / value prop
         strong_hint: Passed to AI when generating pillar and child articles.
+        original_insights: Your own insights (article originality)
+        ph_original_insights: 'e.g. 120 companies onboarded, first article live in 2 months on average. Common question: does translation alone rank? Most common mistake: missing hreflang.'
+        original_insights_hint: Add your own numbers, cases, common customer questions and field know-how. Articles use this first so they say something other sites do not. Facts only.
         integration: Integrations (optional)
         integration_hint: Leave blank for article generation only. The current domain
           is registered on save.

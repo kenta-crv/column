@@ -1,9 +1,10 @@
-『株式会社J Work』にお問い合わせがありました。
+【Drafity受託開発】新しいお問い合わせがあります
 
---------------------------
-お名前: <%= @contract.company%> <%= @contract.name%>
-電話番号: <%= @contract.tel%>
-住所: <%= @contract.address%>
-メールアドレス: <%= @contract.email%>
-要望:<%= @contract.message %>
---------------------------
+<% @inquiry_rows.each do |label, value| %>
+<%= label %>:
+<%= value %>
+
+<% end %>
+---
+株式会社J Work / Drafity
+Mail: info@j-work.jp

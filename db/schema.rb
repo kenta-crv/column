@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema.define(version: 2026_10_27_120000) do
+ActiveRecord::Schema.define(version: 2026_12_11_100000) do
 
   create_table "admins", force: :cascade do |t|
     t.string "email", default: "", null: false
@@ -129,20 +129,20 @@ ActiveRecord::Schema.define(version: 2026_10_27_120000) do
     t.json "evaluation_metrics", default: "\"\\\"\\\\\\\"{}\\\\\\\"\\\"\""
     t.integer "client_id"
     t.datetime "published_at"
-    t.datetime "content_updated_at"
     t.string "generation_mode", default: "default", null: false
     t.string "own_service_key"
     t.string "language", default: "ja", null: false
     t.string "own_service_url"
+    t.datetime "content_updated_at"
     t.index ["article_type"], name: "index_columns_on_article_type"
     t.index ["client_id"], name: "index_columns_on_client_id"
     t.index ["code"], name: "index_columns_on_code", unique: true
+    t.index ["content_updated_at"], name: "index_columns_on_content_updated_at"
     t.index ["generation_mode"], name: "index_columns_on_generation_mode"
     t.index ["generation_status"], name: "index_columns_on_generation_status"
     t.index ["language"], name: "index_columns_on_language"
     t.index ["own_service_key"], name: "index_columns_on_own_service_key"
     t.index ["parent_id"], name: "index_columns_on_parent_id"
-    t.index ["content_updated_at"], name: "index_columns_on_content_updated_at"
     t.index ["published_at"], name: "index_columns_on_published_at"
     t.index ["service_type"], name: "index_columns_on_service_type"
   end
@@ -214,6 +214,7 @@ ActiveRecord::Schema.define(version: 2026_10_27_120000) do
     t.text "columns_index_description"
     t.json "column_cta", default: {}
     t.string "en"
+    t.text "original_insights"
     t.index ["client_id", "key"], name: "index_service_genres_on_client_id_and_key", unique: true
     t.index ["client_id"], name: "index_service_genres_on_client_id"
   end

@@ -530,6 +530,19 @@ javascript:
   }
 
   function updateGenerationStatus(data) {
+    if (data.status === 'quota_exceeded' && data.message) {
+      // AIの1日の利用上限：画面上部に通知を出す（再読み込み後はレイアウト側で表示される）
+      const main = document.querySelector('main.admin-main');
+      if (main && !document.getElementById('generation-quota-notice')) {
+        const notice = document.createElement('div');
+        notice.id = 'generation-quota-notice';
+        notice.className = 'admin-flash-message admin-flash-message--danger';
+        notice.setAttribute('role', 'alert');
+        notice.textContent = data.message;
+        main.prepend(notice);
+      }
+    }
+
     if (data.status === 'completed') {
       sessionCompletedCount += 1;
       markGenerationItemDone(data);

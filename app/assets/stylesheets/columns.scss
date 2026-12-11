@@ -436,6 +436,18 @@
       }
     }
 
+    &--security_camera {
+      --cta-accent: #d95f00;
+      --cta-accent-deep: #ff7a1a;
+      --cta-tint: rgba(255, 122, 26, 0.14);
+      --cta-glow: rgba(255, 122, 26, 0.32);
+      border-color: rgba(255, 122, 26, 0.28);
+
+      .column-service-cta__badge {
+        background: rgba(255, 122, 26, 0.14);
+      }
+    }
+
     &--custom {
       border-color: color-mix(in srgb, var(--cta-accent) 22%, transparent);
 

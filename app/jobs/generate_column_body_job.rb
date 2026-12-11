@@ -79,13 +79,26 @@ class GenerateColumnBodyJob < ApplicationJob
         AutonomousContentRun.advance_after_column_generated!(autonomous_run_id, column.id)
       end
 
-      run_quality_evaluation!(column.id)
+      # 新パイプラインは生成中に同じ基準で採点・保存済みのため、二重に採点しない
+      run_quality_evaluation!(column.id) unless evaluated_by_pipeline?(column)
 
     rescue StopRequested
       column.reload
       column.update_columns(generation_status: "cancelled")
       broadcast_generation_status(column)
       Rails.logger.info("⏹️ Generation stopped for column #{column_id}")
+
+    rescue GenerationQuota::ExceededError => e
+      # AIの1日の利用上限。記事は失敗扱いにし、自動生成は翌日に再開できるよう一時停止する
+      column.update_columns(generation_status: "failed")
+      GenerationChannelBroadcaster.broadcast(
+        column_id: column.id, status: "quota_exceeded", title: column.title, message: e.message
+      )
+      Rails.logger.warn("[GenerateColumnBodyJob] daily limit column_id=#{column_id}")
+      if autonomous_run_id.present?
+        run = AutonomousContentRun.find_by(id: autonomous_run_id)
+        run&.update!(status: "paused", error_message: e.message) unless run&.status.in?(%w[completed failed])
+      end
 
     rescue ColumnBodyGenerator::EmptyOutputError => e
       Rails.logger.warn("[GenerateColumnBodyJob] empty output column_id=#{column_id} #{e.message}")
@@ -180,6 +193,12 @@ class GenerateColumnBodyJob < ApplicationJob
 
   def broadcast_generation_status(column)
     GenerationChannelBroadcaster.broadcast(column)
+  end
+
+  def evaluated_by_pipeline?(column)
+    ColumnBodyGenerator.service_class_for(column) == SeoArticlePipeline && quality_score_present?(column.reload)
+  rescue StandardError
+    false
   end
 
   def quality_score_present?(column)

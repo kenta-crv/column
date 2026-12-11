@@ -1,0 +1,51 @@
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#eef8ff;margin:0;padding:24px 12px;font-family:'Hiragino Kaku Gothic ProN','Hiragino Sans','Yu Gothic',Meiryo,sans-serif;">
+  <tr>
+    <td align="center">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #cfe5f7;border-radius:18px;overflow:hidden;">
+        <tr>
+          <td style="background:#06224f;color:#ffffff;padding:22px 24px;">
+            <p style="margin:0 0 6px;font-size:12px;font-weight:800;letter-spacing:.08em;">DRAFITY 受託開発</p>
+            <h1 style="margin:0;font-size:22px;line-height:1.4;">お問い合わせを受け付けました</h1>
+            <p style="margin:8px 0 0;font-size:14px;opacity:.9;">内容を確認のうえ、担当よりご連絡いたします。</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 24px 8px;">
+            <p style="margin:0;color:#071c43;font-size:15px;font-weight:700;line-height:1.7;">
+              <%= [@contract.company, @contract.name].compact.reject { |v| v.to_s.strip.empty? }.join(" ") %> 様
+            </p>
+            <p style="margin:12px 0 0;color:#334155;font-size:14px;line-height:1.7;">
+              この度は Drafity 受託開発へお問い合わせいただき、ありがとうございます。<br>
+              以下の内容で受け付けました。確認のうえ、最適な開発範囲と月額のご案内を差し上げます。
+            </p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:12px 24px 24px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border:1px solid #cfe5f7;border-radius:12px;">
+              <tr>
+                <td style="padding:16px 16px 4px;color:#06224f;font-size:13px;font-weight:800;">受付内容</td>
+              </tr>
+              <% @inquiry_rows.each do |label, value| %>
+              <tr>
+                <td style="padding:10px 16px;border-top:1px solid #eef2f7;">
+                  <p style="margin:0 0 2px;color:#64748b;font-size:11px;font-weight:800;"><%= label %></p>
+                  <p style="margin:0;color:#071c43;font-size:14px;font-weight:700;white-space:pre-wrap;line-height:1.6;"><%= value %></p>
+                </td>
+              </tr>
+              <% end %>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:0 24px 24px;color:#64748b;font-size:12px;line-height:1.7;">
+            株式会社J Work<br>
+            Mail：info@j-work.jp<br>
+            URL：https://drafity.pro/development<br>
+            所在地：東京都港区浜松町２丁目２番１５号２Ｆ
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>

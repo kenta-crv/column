@@ -157,11 +157,11 @@ module ColumnsHelper
   def column_body_html_with_inline_cta(column, body_html)
     return body_html.to_s.html_safe if respond_to?(:columns_manage_view?) && columns_manage_view?
 
+    html = linkify_brand_host_in_html(body_html, column)
     cta = column_service_cta_for(column)
-    return body_html.to_s.html_safe if cta.blank?
+    return html.html_safe if cta.blank?
 
     cta_html = render(partial: "columns/service_cta", locals: { cta: cta, column: column, placement: "inline" })
-    html = body_html.to_s
     offsets = []
 
     html.scan(/<(h[2-4])\b[^>]*>(.*?)<\/\1>/im) do
@@ -217,6 +217,29 @@ module ColumnsHelper
     path
   rescue StandardError
     nil
+  end
+
+  # 本文に書かれたサービスURL（security-camera.pro／無料見積 など）をリンクにする。
+  # タグの中と、すでにあるリンクは変えない。
+  def linkify_brand_host_in_html(html, column)
+    host = column_service_cta_brand_host(column).to_s.strip
+    return html.to_s if host.blank?
+
+    href = "https://#{host}/"
+    pattern = %r{
+      (<(?:a|script|style)\b[^>]*>.*?</(?:a|script|style)>|<[^>]+>)
+      |
+      (?<![\w@/.:-])#{Regexp.escape(host)}(?:／無料見積)?
+    }mx
+
+    html.to_s.gsub(pattern) do
+      if Regexp.last_match(1)
+        Regexp.last_match(1)
+      else
+        text = Regexp.last_match(0)
+        %(<a href="#{ERB::Util.html_escape(href)}">#{ERB::Util.html_escape(text)}</a>)
+      end
+    end
   end
 
   def column_service_cta_brand_host(column)

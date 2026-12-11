@@ -168,6 +168,9 @@ class AutonomousContentRun < ApplicationRecord
       return
     end
 
+    keyword_by_title = topic_plans.each_with_object({}) do |plan, map|
+      map[plan["title"]] = plan["keyword"].to_s.strip.presence if plan["title"].present?
+    end
     titles = topic_plans.map { |plan| plan["title"] }.compact.reject(&:blank?).first(cluster_limit)
     if titles.blank?
       mark_failed!("有効な子タイトルが取得できませんでした")
@@ -186,6 +189,7 @@ class AutonomousContentRun < ApplicationRecord
         Column.create!(
           parent_id: pillar_column.id,
           title: child_title,
+          keyword: keyword_by_title[child_title],
           article_type: "child",
           status: "draft",
           genre: pillar_column.genre,

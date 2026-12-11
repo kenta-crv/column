@@ -134,6 +134,8 @@ class ColumnsController < ApplicationController
         "<#{tag} id='heading-#{idx}'>#{clean_text}</#{tag}>"
       end
     end
+
+    @column_body_with_ids = link_related_columns_in_body(@column_body_with_ids) unless columns_manage_view?
   end
   
   def bulk_update_drafts
@@ -456,6 +458,7 @@ class ColumnsController < ApplicationController
         Column.create!(
           parent_id: @column.id,
           title: plan["title"],
+          keyword: plan["keyword"].to_s.strip.presence,
           article_type: "child",
           status: "draft",
           genre: @column.genre,
@@ -519,7 +522,30 @@ class ColumnsController < ApplicationController
   # ======================
   # PRIVATE
   # ======================
+
   private
+
+  # 本文中の関連記事キーワードに、公開済みの親・子・同じ親の記事へのリンクを付ける
+  def link_related_columns_in_body(html)
+    ids = []
+    ids << @column.parent_id if @column.parent_id.present?
+    ids.concat(Array(@children).map(&:id)) if @column.article_type == "pillar"
+    ids.concat(Array(@sibling_columns).map(&:id))
+    ids = ids.compact.uniq - [@column.id]
+    return html if ids.empty?
+
+    rows = Column.where(id: ids)
+                 .publicly_listed
+                 .for_language(@column.language)
+                 .where.not(code: [nil, ""])
+                 .select(Column.column_names - ["body"])
+                 .index_by(&:id)
+    targets = ids.filter_map { |id| rows[id] }.map { |c| [c, helpers.public_related_column_path(c)] }
+    ColumnInternalLinker.apply(html, targets, language: @column.language)
+  rescue StandardError => e
+    Rails.logger.warn("[ColumnsController] internal links skipped: #{e.message}")
+    html
+  end
 
   def redirect_legacy_columns_index!
     return if current_public_genre_key.present?

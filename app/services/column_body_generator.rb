@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # generation_mode に応じて本文生成サービスを解決する。
-# 通常ベース (GptPillarGenerator / GptArticleGenerator) のプロンプトは変更・差し替えしない。
+# 通常モードは SeoArticlePipeline を使う（ARTICLE_PIPELINE=legacy で GptPillarGenerator / GptArticleGenerator に戻る）。
 #
 # 注意:
 # - 他社比較ロジック（比較対象の指定/自動発見）は gpt_pillar_recommendation.rb 側に実装されている。
@@ -27,6 +27,12 @@ class ColumnBodyGenerator
       mode = Column.normalize_generation_mode_for(column.generation_mode, language: column.language)
 
       if mode == "default"
+        # 新パイプライン（Web調査 → 構成設計 → 一括執筆）。ARTICLE_PIPELINE=legacy で旧生成に戻る
+        if SeoArticlePipeline.enabled?
+          SeoArticlePipeline.generate!(column)
+          return :managed
+        end
+
         if column.article_type == "pillar"
           GptPillarGenerator.generate_full_from_existing_column!(column)
           return :managed
@@ -46,6 +52,8 @@ class ColumnBodyGenerator
     mode = Column.normalize_generation_mode_for(column.generation_mode, language: column.language)
 
     if mode == "default"
+      return SeoArticlePipeline if SeoArticlePipeline.enabled?
+
       return column.article_type == "pillar" ? GptPillarGenerator : GptArticleGenerator
     end
 

@@ -26,7 +26,17 @@ class ColumnBodyGeneratorTest < ActiveSupport::TestCase
     assert_equal "en", attrs[:language]
   end
 
+  test "default mode uses the new pipeline unless legacy is set" do
+    column = Column.new(article_type: "child", generation_mode: "default", language: "ja")
+    assert_equal SeoArticlePipeline, ColumnBodyGenerator.service_class_for(column)
+
+    pillar = Column.new(article_type: "pillar", generation_mode: "default", language: "ja")
+    assert_equal SeoArticlePipeline, ColumnBodyGenerator.service_class_for(pillar)
+  end
+
   test "service wiring matrix" do
+    previous = ENV["ARTICLE_PIPELINE"]
+    ENV["ARTICLE_PIPELINE"] = "legacy"
     # 他社比較ロジックは recommendation.rb 側にあるため、比較モードはそちらを使う
     expected = {
       ["pillar", "default"] => GptPillarGenerator,
@@ -45,13 +55,19 @@ class ColumnBodyGeneratorTest < ActiveSupport::TestCase
       column = Column.new(article_type: type, generation_mode: mode, language: "ja")
       assert_equal klass, ColumnBodyGenerator.service_class_for(column), "#{type}/#{mode}"
     end
+  ensure
+    ENV["ARTICLE_PIPELINE"] = previous
   end
 
   test "english articles do not use note qiita or zenn generators" do
+    previous = ENV["ARTICLE_PIPELINE"]
+    ENV["ARTICLE_PIPELINE"] = "legacy"
     %w[note qiita zenn].each do |mode|
       column = Column.new(article_type: "pillar", generation_mode: mode, language: "en")
       assert_equal "default", Column.normalize_generation_mode_for(mode, language: "en")
       assert_equal GptPillarGenerator, ColumnBodyGenerator.service_class_for(column)
     end
+  ensure
+    ENV["ARTICLE_PIPELINE"] = previous
   end
 end

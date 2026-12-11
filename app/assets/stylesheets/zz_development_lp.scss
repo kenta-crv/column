@@ -1,8 +1,31 @@
 .drafify-lp.development-lp {
   @media (min-width: 901px) {
+    .hero-inner {
+      display: flex;
+      flex-direction: column;
+      min-height: calc(min(58vw, 820px) * 975 / 1132);
+    }
+
+    .hero-visual {
+      top: 0;
+      transform: none;
+      height: 100%;
+    }
+
+    .hero-img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      object-position: right center;
+    }
+
     .hero-copy,
     .hero-cta-block {
-      max-width: calc(100vw - min(58vw, 820px) - max(40px, (100vw - 1200px) / 2 + 40px) - 24px);
+      max-width: calc(100vw - min(46vw, 680px) - max(40px, (100vw - 1200px) / 2 + 40px) - 32px);
+    }
+
+    .hero-cta-block {
+      margin-top: auto;
     }
 
 
@@ -24,8 +47,8 @@
     }
 
     .hero-title {
-      font-size: clamp(36px, 2.5vw, 48px);
-      line-height: 1.25;
+      font-size: clamp(48px, 3.6vw, 64px);
+      line-height: 1.2;
     }
 
     .hero-desc,
@@ -111,6 +134,10 @@
 
   .about-section .about-text {
     margin-bottom: 0;
+  }
+
+  .problem-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .problem-card-item {

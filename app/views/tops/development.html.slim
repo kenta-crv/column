@@ -25,9 +25,9 @@
           | 初期費用
           span.num 0円
           br
-          | オーダーメイドシステムを
+          | オーダーメイドで
           br
-          | 御社専用で開発
+          | システム開発
         p.hero-desc
           | Webサービスや社内業務システムを、御社専門に開発します。御社の事業に適したシステムを導入できます。
 
@@ -98,7 +98,7 @@
           svg viewBox="0 0 24 24" fill="none"
             path d="M15 6l-6 6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
         .features-grid
-          - scopes = [{ num: "01", icon: "monitor", title: "顧客向けWebサービス", desc: "会員登録、予約・申し込み、情報掲載、問い合わせなど、顧客とつながるWeb機能を一貫して構築します。" }, { num: "02", icon: "calendar", title: "予約・受付システム", desc: "空き状況の確認から予約受付、自動返信・通知までを一つの画面にまとめ、手作業を減らします。" }, { num: "03", icon: "users", title: "顧客管理システム（CRM）", desc: "顧客データや案件の進捗、対応履歴を一元管理し、チーム全員が同じ最新情報を共有できるようにします。" }, { num: "04", icon: "layout", title: "社内業務・管理画面", desc: "日々の入力・確認・承認といったExcelやメール中心の業務を、使いやすいWeb画面へ一本化します。" }, { num: "05", icon: "pen", title: "既存システムの改修", desc: "運用中のWebシステムに対する「あと少し機能が欲しい」「画面が使いづらい」といった改善にも対応します。" }, { num: "06", icon: "shield", title: "公開後の保守・運用", desc: "システム公開後の安定稼働を支えるメンテナンスや、万が一の不具合対応も月額内で継続サポートします。" }]
+          - scopes = [{ num: "01", icon: "monitor", title: "顧客向けWebサービス", desc: "会員登録、予約・申し込み、情報掲載、問い合わせなど、顧客とつながるWeb機能を一貫して構築します。" }, { num: "02", icon: "calendar", title: "予約・受付システム", desc: "空き状況の確認から予約受付、自動返信・通知までを一つの画面にまとめ、手作業を減らします。" }, { num: "03", icon: "users", title: "顧客・案件管理", desc: "顧客データや案件の進捗、対応履歴を一元管理し、チーム全員が同じ最新情報を共有できるようにします。" }, { num: "04", icon: "layout", title: "社内業務・管理画面", desc: "日々の入力・確認・承認といったExcelやメール中心の業務を、使いやすいWeb画面へ一本化します。" }, { num: "05", icon: "pen", title: "既存システムの改修", desc: "運用中のWebシステムに対する「あと少し機能が欲しい」「画面が使いづらい」といった改善にも対応します。" }, { num: "06", icon: "shield", title: "公開後の保守・運用", desc: "システム公開後の安定稼働を支えるメンテナンスや、万が一の不具合対応も月額内で継続サポートします。" }]
           - scopes.each do |item|
             article.feature-card
               .fc-top
