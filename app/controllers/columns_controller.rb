@@ -4,6 +4,7 @@ class ColumnsController < ApplicationController
   before_action :authenticate_admin_or_client!, except: [:index, :show]
   before_action :authenticate_admin_or_client!, only: [:bulk_update_drafts]
   before_action :redirect_legacy_columns_index!, only: [:index]
+  before_action :redirect_retired_column!, only: [:show]
   before_action :set_column, only: [:show, :edit, :update, :destroy, :approve, :generate_title, :remove_image, :create_child_title, :publish, :unpublish]
   before_action :require_readable_column!, only: [:show]
   before_action :redirect_canonical_public_column!, only: [:show]
@@ -185,6 +186,28 @@ class ColumnsController < ApplicationController
 
       Rails.logger.info("[BulkPublish] published #{published_count} columns")
       return redirect_to(delete_bulk_fallback_path, notice: "#{published_count}件の記事を公開しました")
+
+    when "unpublish_bulk"
+      unpublished_count = 0
+      scope.where.not(published_at: nil).find_each do |column|
+        column.unpublish!
+        unpublished_count += 1
+      end
+      Rails.logger.info("[BulkUnpublish] unpublished #{unpublished_count} columns")
+      return redirect_to(delete_bulk_fallback_path, notice: "#{unpublished_count}件の記事を非公開にしました")
+
+    when "rewrite_bulk"
+      return redirect_to(delete_bulk_fallback_path, alert: "本文の書き直しは管理者のみ実行できます") unless acting_as_admin?
+
+      rewrite_ids = scope.merge(Column.with_generated_body).pluck(:id)
+      return redirect_to(delete_bulk_fallback_path, alert: "本文のある記事が選択されていません") if rewrite_ids.blank?
+
+      spawn_sequential_rewrite!(rewrite_ids)
+      Rails.logger.info("[BulkRewrite] started #{rewrite_ids.size} columns (ids=#{rewrite_ids.join(',')})")
+      return redirect_to(
+        delete_bulk_fallback_path,
+        notice: "#{rewrite_ids.size}件の本文の書き直しを開始しました（今の本文は、新しい本文ができるまで公開されたままです）"
+      )
 
     when "delete_bulk"
       deleted_count = scope.delete_all
@@ -588,6 +611,20 @@ class ColumnsController < ApplicationController
     raise ActiveRecord::RecordNotFound, "Couldn't find Column with code or id: #{params[:id]}"
   end
 
+  # 統合・削除した記事の旧URLは、残す記事へ301で転送する（config/column_redirects.yml）
+  def redirect_retired_column!
+    return if columns_manage_view?
+    return unless request.get?
+
+    target_slug = ColumnRedirects.target_for(params[:id])
+    return unless target_slug
+
+    target = Column.find_by_param(target_slug)
+    return unless target&.publicly_visible?
+
+    redirect_to public_column_show_path(target), status: :moved_permanently
+  end
+
   def redirect_canonical_public_column!
     return if columns_manage_view?
     return unless request.get?
@@ -780,6 +817,43 @@ class ColumnsController < ApplicationController
       "qiita" => "Qiita",
       "zenn" => "Zenn"
     }[Column.normalize_generation_mode(mode)] || "通常"
+  end
+
+  # 公開中の記事を新しい生成の仕組みで書き直す。新しい本文ができたときだけ差し替える。
+  # 1日の利用上限に達したら、残りは止める（管理画面に通知が出る）
+  def spawn_sequential_rewrite!(column_ids)
+    ids = Array(column_ids).map(&:to_i).uniq
+    return if ids.blank?
+
+    Thread.new do
+      Rails.application.executor.wrap do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ids.each do |column_id|
+            column = Column.find_by(id: column_id)
+            next if column.nil?
+
+            begin
+              column.update_columns(generation_status: "generating")
+              GenerationChannelBroadcaster.broadcast(column.reload)
+              GptGenerationLocale.with_language(column) { SeoArticlePipeline.generate!(column) }
+              column.reload.update_columns(generation_status: "completed")
+              GenerationChannelBroadcaster.broadcast(column.reload)
+              Rails.logger.info("[BulkRewrite] completed column_id=#{column_id}")
+            rescue GenerationQuota::ExceededError => e
+              column.update_columns(generation_status: "completed")
+              GenerationChannelBroadcaster.broadcast(column_id: column_id, status: "quota_exceeded", title: column.title, message: e.message)
+              Rails.logger.warn("[BulkRewrite] daily limit reached, stopped at column_id=#{column_id}")
+              break
+            rescue => e
+              column.update_columns(generation_status: "completed")
+              Rails.logger.error("[BulkRewrite] column_id=#{column_id} #{e.class}: #{e.message}")
+            end
+          end
+        end
+      end
+    rescue => e
+      Rails.logger.error("[BulkRewrite] thread error #{e.class}: #{e.message}")
+    end
   end
 
   def spawn_sequential_body_generation!(column_ids)

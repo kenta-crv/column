@@ -12,7 +12,6 @@
 //
 //= require rails-ujs
 //= require activestorage
-//= require turbolinks
 //= require cable
 //= require_tree .
 
@@ -77,11 +76,11 @@ const mountDataTargetNav = () => {
 
     e.preventDefault();
     const id = a.getAttribute('data-target');
-    const target = document.getElementById(id);
-    if (!target) return;
+    const dest = document.getElementById(id);
+    if (!dest) return;
 
     const headerH = document.querySelector('.site-header')?.offsetHeight || 0;
-    const top = target.getBoundingClientRect().top + window.scrollY - headerH - 10;
+    const top = dest.getBoundingClientRect().top + window.scrollY - headerH - 10;
 
     window.scrollTo({ top: Math.max(0, Math.round(top)), behavior: 'smooth' });
 
