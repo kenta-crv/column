@@ -31,7 +31,7 @@ class GenerateColumnBodyJob < ApplicationJob
 
     if column.article_type == "pillar" && column.generated_body?
       ensure_column_image!(column)
-      run_quality_evaluation!(column.id) unless quality_score_present?(column)
+      run_quality_evaluation!(column.id) unless quality_score_present?(column) || ColumnBodyGenerator.service_class_for(column) == SeoArticlePipeline
       mark_trial_pillar_body_completed!(column)
       if autonomous_run_id.present?
         AutonomousContentRun.advance_after_column_generated!(autonomous_run_id, column.id)
@@ -79,8 +79,8 @@ class GenerateColumnBodyJob < ApplicationJob
         AutonomousContentRun.advance_after_column_generated!(autonomous_run_id, column.id)
       end
 
-      # 新パイプラインは生成中に同じ基準で採点・保存済みのため、二重に採点しない
-      run_quality_evaluation!(column.id) unless evaluated_by_pipeline?(column)
+      # 新パイプラインは生成中に厳格な採点を済ませているため、旧来の評価軸では採点しない
+      run_quality_evaluation!(column.id) unless ColumnBodyGenerator.service_class_for(column) == SeoArticlePipeline
 
     rescue StopRequested
       column.reload

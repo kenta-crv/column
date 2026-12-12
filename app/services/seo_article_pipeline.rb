@@ -10,7 +10,7 @@ require "nokogiri"
 #   2. 構成設計  : 検索意図・結論・見出し・使う事実・目標文字数を決める
 #   3. 一括執筆  : 記事全体を1回で書く（セクション別生成による重複・水増しを防ぐ）
 #   4. 文字数調整: 上限を超えたときだけ圧縮する
-#   5. 採点と書き直し: 既存の品質評価で採点し、基準未満なら弱点を直して書き直す（上限あり）
+#   5. 採点と書き直し: 記事全文を厳しく採点し、基準未満なら指摘箇所を直して書き直す（上限あり）
 #   6. 参考資料  : 本文中の [F1] を番号に置き換え、出典一覧を末尾に付ける
 #
 #   ・上位記事の本文（見出し・文字数）を実際に取得し、構成に反映する
@@ -23,10 +23,9 @@ require "nokogiri"
 #   ARTICLE_WEB_RESEARCH=false       Web調査を止める
 #   ARTICLE_RESEARCH_MAX_SEARCHES    1記事あたりの検索回数上限（既定: 3）
 #   ARTICLE_COMPETITOR_PAGES         取得する上位記事の数（既定: 5、0で取得しない）
-#   ARTICLE_MIN_SCORE                書き直しの基準点（既定: 75）
 #   ARTICLE_MAX_REWRITES             書き直しの上限回数（既定: 2）
-#   ARTICLE_EVAL_MODEL               既存記事の書き直しで使う厳格な採点のモデル（OpenAI。既定: gpt-5.4-mini）
-#   ARTICLE_STRICT_MIN_SCORE         既存記事の書き直しで本文を差し替える最低点（既定: 80。未満なら元の本文を残す）
+#   ARTICLE_EVAL_MODEL               採点のモデル（OpenAI。既定: gpt-5.4-mini）
+#   ARTICLE_STRICT_MIN_SCORE         書き直しを止める点数。既存記事の書き直しでは、これ未満なら元の本文を残す（既定: 80）
 #   ARTICLE_REASONING_EFFORT         gpt-5系の推論量 low / medium / high（既定: medium）
 class SeoArticlePipeline
   class GenerationCancelledError < StandardError; end
@@ -89,10 +88,6 @@ class SeoArticlePipeline
     def competitor_page_limit
       value = ENV.fetch("ARTICLE_COMPETITOR_PAGES", "5").to_i
       value.clamp(0, 8)
-    end
-
-    def min_score
-      ENV.fetch("ARTICLE_MIN_SCORE", "75").to_f
     end
 
     def strict_min_score
@@ -158,13 +153,13 @@ class SeoArticlePipeline
       raw = enforce_length(raw, brief, type, lang)
 
       # 採点 → 基準未満なら書き直し（最大 max_rewrites 回）。一番点数の高い版を採用する
-      threshold = strict ? strict_min_score : min_score
+      threshold = strict_min_score
       tag_words = keyword_tag_words(column, related)
       best = nil
       rewrites = 0
       loop do
         body = finalize_body(raw, research, type, lang, brief)
-        evaluation = strict ? strict_evaluate(column, body, brief, insights) : evaluate(column, body, brief)
+        evaluation = strict_evaluate(column, body, brief, insights)
         evaluation = apply_mechanical_checks(evaluation, body, tag_words)
         score = evaluation&.dig(:overall_score).to_f
         Rails.logger.info("[SeoArticlePipeline] score=#{score} rewrite=#{rewrites} strict=#{strict} column_id=#{column.id}")
@@ -411,6 +406,8 @@ class SeoArticlePipeline
            - 記事テーマそのものについての事実を集める。テーマより広い対象（例: 海外SEOの記事で国内SEO全般の費用）の数値を使う場合は、fact の文中に対象を明記する
            - 官公庁、業界団体、公式ドキュメント、一次調査を優先する
            - 他社ブログやまとめ記事の意見は事実として扱わない
+           - 公式の立場は「求めていること」だけでなく「問題にしないこと」「必須ではないこと」も、明記されていれば集める（読者が誤解しやすい点を正すため）
+           - 指針・ガイドラインは、対象（行政機関向け・特定の業種向けなど）と位置付け（案・努力義務・推奨など）を fact の文中に書く
            - ページで確認できない内容、推測、古い年度の数値を最新のように書くことは禁止
         4. 出典URLは実際に開いたページのURLをそのまま書く
         5. メインキーワードの検索結果で上位に表示されたページ（広告・動画・SNSを除く記事ページ）を、表示順に最大8件 top_results に入れる
@@ -538,6 +535,8 @@ class SeoArticlePipeline
         - 上位記事の実際の構成で、複数の記事が扱っている論点は必ず扱う。どの上位記事にも無い論点を最低1つ入れ、gaps に書く
         - 自社だけが持つ情報は、関係するH2に insights としてIDで割り当てる（関係が無ければ使わない）。2件以上あり記事テーマに関係する場合は、少なくとも2つのH2に割り当てる
         - 業界構造や一般論の解説だけのH2は作らない
+        - 自社だけが持つ情報が3件以上あり記事テーマに関係する場合は、それを主役にしたH2を1つ設ける（例:「実際に記事を見直して分かったこと」）。見出しに会社名は入れない
+        - 各H2の example に、本文に入れる具体物を1つ決める（記入例・言い換え前後の文例・判断表・確認項目・手順など）。実在の事例として書けないものは「例」として示す
         - 各H2に使う事実のIDを facts に入れる（無ければ空配列）。同じ事実を複数のH2に割り当てない
         - 各H2のH3は0〜3個。H3が無くても答えられる見出しには付けない
         - 検索意図が費用・相場・期間など数値を求める場合、数値の事実を使う見出しを最初のH2にする
@@ -554,12 +553,14 @@ class SeoArticlePipeline
           "keyword": "メインキーワード",
           "related_keywords": ["関連語句"],
           "search_intent": "検索意図",
+          "reader": "想定読者（立場・状況・困っていること）",
+          "takeaway": "読み終えた読者が具体的にできるようになること",
           "answer": "タイトルの疑問に対する結論（2文以内）",
           "description": "meta description",
           "slug": "english-kebab-case-slug",
           "target_length": #{(range.min + range.max) / 2},
           "outline": [
-            { "h2": "見出し", "h3": ["小見出し"], "answers": "この見出しで答える疑問", "facts": ["F1"], "insights": ["I1"], "format": "text" }
+            { "h2": "見出し", "h3": ["小見出し"], "answers": "この見出しで答える疑問", "facts": ["F1"], "insights": ["I1"], "format": "text", "example": "本文に入れる具体物" }
           ],
           "gaps": ["上位記事に無く、この記事で扱う論点"],
           "faq": [ { "q": "質問", "a": "回答の要点" } ]
@@ -597,9 +598,10 @@ class SeoArticlePipeline
           *h3_lines,
           "   答える疑問: #{h["answers"]}",
           "   形式: #{h["format"].presence || "text"}",
+          ("   入れる具体物: #{h["example"]}" if h["example"].present?),
           *fact_lines,
           *Array(h["insights"]).filter_map { |id| insights_by_id[id.to_s] }.map { |ins| "   自社情報 #{ins[:id]}: #{ins[:text]}" }
-        ].join("\n")
+        ].compact.join("\n")
       end.join("\n")
 
       faq_text = brief["faq"].map { |f| "- #{f["q"]}（要点: #{f["a"]}）" }.join("\n")
@@ -611,6 +613,8 @@ class SeoArticlePipeline
         【メインキーワード】#{brief["keyword"]}
         【関連語句】#{Array(brief["related_keywords"]).join("、")}
         【検索意図】#{brief["search_intent"]}
+        【想定読者】#{brief["reader"]}
+        【読み終えた読者ができること】#{brief["takeaway"]}
         【結論】#{brief["answer"]}
 
         【構成】
@@ -651,7 +655,9 @@ class SeoArticlePipeline
         - 検索意図が費用・相場・期間・件数など数値を求めている場合は、使える事実の数値を省かず、結論と該当の見出しに必ず入れる
         - H3を置いた場合、各H3の本文は3文以上にし、1〜2文だけの薄いH3を作らない
         - 同じ事実・同じ説明・同じ手順を2回以上書かない。前の見出しで説明した内容は「前述の〜」と短く触れるだけにする
-        - 自社だけが持つ情報は「支援の現場では」「実際の運用では」のように書き、会社名は出さない。内容を誇張・変更しない。IDは付けない
+        - 自社だけが持つ情報は「当メディアでは」「実際の運用では」のように書き、会社名は出さない。内容を誇張・変更しない。IDは付けない
+        - 各見出しには構成の「入れる具体物」を必ず入れる。説明だけで終わる見出しを作らない。例文や記入例は「例：」と示し、実在の事例のように書かない
+        - 読者が記事を読んだ後に何から始めればよいかが分かるよう、最初の一歩を具体的に書く
         - 体験談、架空の事例、架空の調査、架空の専門家コメントを作らない（自社だけが持つ情報に書かれたものは使ってよい）
         - 自社だけが持つ情報を使う箇所では、数値・手順・結果をそのまま具体的に書き、一般論で薄めない
         - 公的機関・検索エンジン・企業の公式文書が「推奨」「目安」「案」「例」としている内容を、「必須」「義務」「確定したルール」のように書かない。文書の対象（行政機関向け、特定の業種向けなど）が限られる場合はそれを明記する
@@ -670,22 +676,8 @@ class SeoArticlePipeline
     # ==========================================================
     # 採点と書き直し
     # ==========================================================
-    # 管理画面に表示される点数と同じ基準（EvaluateColumnQualityJob）で採点する
-    def evaluate(column, body, brief)
-      job = EvaluateColumnQualityJob.new
-      target = Struct.new(:title, :keyword, :genre, :body).new(
-        column.title, primary_keyword(column.keyword) || brief["keyword"], column.genre, body
-      )
-      structure = job.send(:analyze_body_structure, body)
-      prompt = GptGenerationLocale.prepare_user_prompt(job.send(:build_evaluation_prompt, target, structure))
-      result = job.send(:parse_evaluation_response, job.send(:call_openai_api, prompt))
-      result[:overall_score].to_f.positive? ? result : nil
-    rescue StandardError => e
-      Rails.logger.warn("[SeoArticlePipeline] evaluation failed: #{e.class}: #{e.message}")
-      nil
-    end
-
-    # 既存記事の書き直し用の厳格な採点。外部の編集者が公開可否を判断する水準で、本文全体を読んで採点する
+    # 厳格な採点（記事全文を読み、専門メディアの編集長が公開可否を判断する水準）。
+    # 旧来の EvaluateColumnQualityJob の評価軸は使わない
     def strict_evaluate(column, body, brief, insights = [])
       payload = {
         model: eval_model,
@@ -707,7 +699,7 @@ class SeoArticlePipeline
       data = parse_json_object(res&.dig("choices", 0, "message", "content"))
       return nil unless data.is_a?(Hash)
 
-      axes = EvaluateColumnQualityJob::AXIS_KEYS.index_with do |key|
+      axes = %w[structure seo readability usefulness originality].index_with do |key|
         axis = data.dig("axes", key) || {}
         { score: axis["score"].to_i.clamp(0, 20), note: axis["note"].to_s.strip }
       end
