@@ -53,8 +53,10 @@ class ColumnInternalLinker
       if language.to_s == "en"
         list << keyword
       else
-        parts = keyword.split(/[[:space:]]+/)
-        list << (parts.size > 1 ? parts.first + "の" + parts.drop(1).join : keyword)
+        parts = keyword.split(/[[:space:]、,，]+/).reject(&:empty?)
+        # 4語以上はタグの羅列なので、先頭2語だけをリンクの語句にする
+        parts = parts.first(2) if parts.size > 3
+        list << (parts.size > 1 ? parts.first + "の" + parts.drop(1).join : parts.first.to_s)
         list << parts.join
       end
     end

@@ -68,4 +68,33 @@ class SeoArticlePipelineTest < ActiveSupport::TestCase
     out = SeoArticlePipeline.dedupe_citations_per_paragraph("A［2］。B［2］。C［3］。\n\nD［2］。")
     assert_equal "A［2］。B。C［3］。\n\nD［2］。", out
   end
+  test "a keyword field with four or more words uses only the first two as the search phrase" do
+    assert_equal "AI記事生成 失敗原因", SeoArticlePipeline.primary_keyword("AI記事生成 失敗原因 SEO記事 ピラー記事 クラスター記事")
+    assert_equal "海外SEO 費用 相場", SeoArticlePipeline.primary_keyword("海外SEO 費用 相場")
+    assert_nil SeoArticlePipeline.primary_keyword(" ")
+  end
+
+  test "tag lists are not joined into one phrase" do
+    out = SeoArticlePipeline.naturalize_query("AI記事生成 失敗原因 SEO記事 ピラー記事", ["AI記事生成 失敗原因 SEO記事 ピラー記事"])
+    assert_equal "AI記事生成 失敗原因 SEO記事 ピラー記事", out
+  end
+
+  test "joined keyword tags are detected and cap the score" do
+    column = Struct.new(:keyword).new("AI記事生成 失敗原因 SEO記事 ピラー記事 クラスター記事 コンテンツSEO")
+    tags = SeoArticlePipeline.keyword_tag_words(column, [])
+    body = "独自性が大切です。AI記事生成の失敗原因SEO記事ピラー記事クラスター記事コンテンツSEOの観点から。ピラー記事とクラスター記事を分けます。"
+    assert_equal ["AI記事生成の失敗原因SEO記事ピラー記事クラスター記事コンテンツSEO"], SeoArticlePipeline.keyword_run_ons(body, tags)
+
+    evaluation = { overall_score: 82.0, metrics: { axes: { "seo" => { score: 18, note: "" } }, feedback: "良い" } }
+    checked = SeoArticlePipeline.apply_mechanical_checks(evaluation, body, tags)
+    assert_equal 50.0, checked[:overall_score]
+    assert_equal 5, checked[:metrics][:axes]["seo"][:score]
+    assert_equal 82.0, evaluation[:overall_score]
+  end
+
+  test "natural sentences with tag words are not flagged" do
+    column = Struct.new(:keyword).new("AI記事生成 失敗原因 SEO記事 ピラー記事 クラスター記事")
+    tags = SeoArticlePipeline.keyword_tag_words(column, [])
+    assert_empty SeoArticlePipeline.keyword_run_ons("ピラー記事とクラスター記事の役割を分け、SEO記事を整理します。", tags)
+  end
 end

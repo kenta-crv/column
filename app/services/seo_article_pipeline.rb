@@ -25,9 +25,21 @@ require "nokogiri"
 #   ARTICLE_COMPETITOR_PAGES         取得する上位記事の数（既定: 5、0で取得しない）
 #   ARTICLE_MIN_SCORE                書き直しの基準点（既定: 75）
 #   ARTICLE_MAX_REWRITES             書き直しの上限回数（既定: 2）
+#   ARTICLE_EVAL_MODEL               既存記事の書き直しで使う厳格な採点のモデル（OpenAI。既定: gpt-5.4-mini）
+#   ARTICLE_STRICT_MIN_SCORE         既存記事の書き直しで本文を差し替える最低点（既定: 80。未満なら元の本文を残す）
 #   ARTICLE_REASONING_EFFORT         gpt-5系の推論量 low / medium / high（既定: medium）
 class SeoArticlePipeline
   class GenerationCancelledError < StandardError; end
+  # 厳格な採点で基準点に届かなかった（元の本文は変えない）
+  class QualityGateError < StandardError
+    attr_reader :score, :feedback
+
+    def initialize(score, feedback)
+      @score = score
+      @feedback = feedback
+      super("採点#{score}点で基準に届かないため、本文を差し替えませんでした")
+    end
+  end
 
   CHAT_URL = "https://api.openai.com/v1/chat/completions"
   RESPONSES_URL = "https://api.openai.com/v1/responses"
@@ -83,6 +95,14 @@ class SeoArticlePipeline
       ENV.fetch("ARTICLE_MIN_SCORE", "75").to_f
     end
 
+    def strict_min_score
+      ENV.fetch("ARTICLE_STRICT_MIN_SCORE", "80").to_f
+    end
+
+    def eval_model
+      ENV["ARTICLE_EVAL_MODEL"].presence || "gpt-5.4-mini"
+    end
+
     def max_rewrites
       ENV.fetch("ARTICLE_MAX_REWRITES", "2").to_i.clamp(0, 2)
     end
@@ -104,7 +124,8 @@ class SeoArticlePipeline
     # ==========================================================
     # 入口
     # ==========================================================
-    def generate!(column)
+    # strict: true は既存記事の書き直し用。厳格な採点で基準点（ARTICLE_STRICT_MIN_SCORE）に届かなければ保存しない
+    def generate!(column, strict: false)
       raise "タイトルが空です" if column.title.blank?
 
       ensure_not_cancelled!(column)
@@ -137,15 +158,18 @@ class SeoArticlePipeline
       raw = enforce_length(raw, brief, type, lang)
 
       # 採点 → 基準未満なら書き直し（最大 max_rewrites 回）。一番点数の高い版を採用する
+      threshold = strict ? strict_min_score : min_score
+      tag_words = keyword_tag_words(column, related)
       best = nil
       rewrites = 0
       loop do
         body = finalize_body(raw, research, type, lang, brief)
-        evaluation = evaluate(column, body, brief)
+        evaluation = strict ? strict_evaluate(column, body, brief, insights) : evaluate(column, body, brief)
+        evaluation = apply_mechanical_checks(evaluation, body, tag_words)
         score = evaluation&.dig(:overall_score).to_f
-        Rails.logger.info("[SeoArticlePipeline] score=#{score} rewrite=#{rewrites} column_id=#{column.id}")
+        Rails.logger.info("[SeoArticlePipeline] score=#{score} rewrite=#{rewrites} strict=#{strict} column_id=#{column.id}")
         best = { body: body, evaluation: evaluation, score: score } if best.nil? || score > best[:score]
-        break if evaluation.nil? || score >= min_score || rewrites >= max_rewrites
+        break if evaluation.nil? || score >= threshold || rewrites >= max_rewrites
 
         ensure_not_cancelled!(column)
         rewritten = rewrite_article(column, prompt, raw, evaluation)
@@ -158,6 +182,9 @@ class SeoArticlePipeline
       body = best[:body]
       if GptGenerationLocale.failed_output?(body) || body.scan(/^## /).size < 3
         raise ColumnBodyGenerator::EmptyOutputError, "本文の生成に失敗しました（見出し構成が不足しています）"
+      end
+      if strict && (best[:evaluation].nil? || best[:score] < threshold)
+        raise QualityGateError.new(best[:score], best[:evaluation]&.dig(:metrics, :feedback).to_s)
       end
 
       ensure_not_cancelled!(column)
@@ -233,10 +260,59 @@ class SeoArticlePipeline
       rows.filter_map do |c|
         next if c.title.blank?
 
-        { title: c.title, keyword: c.keyword.to_s.strip.presence }
+        { title: c.title, keyword: primary_keyword(c.keyword), raw_keyword: c.keyword.to_s.strip.presence }
       end
     rescue StandardError
       []
+    end
+
+    # キーワード欄に「AI記事生成 失敗原因 SEO記事 ピラー記事…」のように複数語がまとめて入っている記事がある。
+    # 4語以上は検索語句ではなくタグの羅列とみなし、先頭2語だけを検索語句として使う
+    def primary_keyword(raw)
+      parts = raw.to_s.strip.split(/[[:space:]、,，]+/).reject(&:blank?)
+      return nil if parts.empty?
+
+      (parts.size > 3 ? parts.first(2) : parts).join(" ").truncate(30)
+    end
+
+    # タグとして登録された語（キーワード欄が4語以上の記事の各語）。本文で連結されていないかの確認に使う
+    def keyword_tag_words(column, related = [])
+      fields = [column.keyword, *Array(related).map { |r| r[:raw_keyword] }]
+      fields.flat_map do |raw|
+        parts = raw.to_s.strip.split(/[[:space:]、,，]+/).reject(&:blank?)
+        parts.size > 3 ? parts : []
+      end.select { |w| w.length >= 2 }.uniq
+    end
+
+    # 語句の連結（例:「AI記事生成の失敗原因SEO記事ピラー記事クラスター記事」）を探す
+    def keyword_run_ons(body, tag_words)
+      return [] if tag_words.blank?
+
+      alternation = tag_words.sort_by { |w| -w.length }.map { |w| Regexp.escape(w) }.join("|")
+      plain = body.to_s.gsub(/\[([^\]]*)\]\([^)]*\)/, "\\1")
+      plain.scan(/(?:#{alternation})(?:の)?(?:#{alternation}){2,}/).uniq.first(5)
+    end
+
+    # 文章として成立しない語句の連結や目次の重複は、採点に関係なく大きく減点し、書き直しで直させる
+    def apply_mechanical_checks(evaluation, body, tag_words)
+      return evaluation if evaluation.nil?
+
+      issues = []
+      run_ons = keyword_run_ons(body, tag_words)
+      issues << "キーワードが文章にならない形で連結されている箇所がある（#{run_ons.join(" / ")}）。自然な文に直すか削除する" if run_ons.any?
+      toc_count = body.to_s.scan(/^## (目次|Table of Contents)\s*$/).size
+      issues << "目次が#{toc_count}回出ている。1回にする" if toc_count > 1
+      return evaluation if issues.empty?
+
+      result = evaluation.deep_dup
+      metrics = (result[:metrics] ||= {})
+      metrics[:issues] = issues + Array(metrics[:issues])
+      metrics[:feedback] = "#{issues.join("。")}。#{metrics[:feedback]}"
+      axes = metrics[:axes]
+      seo_key = axes.is_a?(Hash) && (axes.key?("seo") ? "seo" : (axes.key?(:seo) ? :seo : nil))
+      axes[seo_key] = { score: [axes[seo_key][:score].to_i, 5].min, note: issues.first } if seo_key
+      result[:overall_score] = [result[:overall_score].to_f, 50.0].min
+      result
     end
 
     def industry_context(genre)
@@ -321,7 +397,7 @@ class SeoArticlePipeline
         #{column.title}
 
         【指定キーワード】
-        #{column.keyword.presence || "（未指定。タイトルから決める）"}
+        #{primary_keyword(column.keyword) || "（未指定。タイトルから決める）"}
 
         【業界】
         #{genre[:category]}
@@ -426,7 +502,7 @@ class SeoArticlePipeline
         #{children.present? ? "子記事（詳細はここで扱うため概要に留める）:\n#{children.map { |t| "- #{t}" }.join("\n")}" : ""}
 
         【指定キーワード】
-        #{column.keyword.presence || research[:main_keyword] || "（タイトルから決める）"}
+        #{primary_keyword(column.keyword) || research[:main_keyword] || "（タイトルから決める）"}
 
         【調査結果】
         検索意図: #{research[:search_intent] || "（調査なし。タイトルから推定）"}
@@ -460,7 +536,7 @@ class SeoArticlePipeline
         - H2・H3は1つ30字程度まで
         - 上位ページに共通する内容は網羅しつつ、足りない内容を最低1つのH2で扱う
         - 上位記事の実際の構成で、複数の記事が扱っている論点は必ず扱う。どの上位記事にも無い論点を最低1つ入れ、gaps に書く
-        - 自社だけが持つ情報は、関係するH2に insights としてIDで割り当てる（関係が無ければ使わない）
+        - 自社だけが持つ情報は、関係するH2に insights としてIDで割り当てる（関係が無ければ使わない）。2件以上あり記事テーマに関係する場合は、少なくとも2つのH2に割り当てる
         - 業界構造や一般論の解説だけのH2は作らない
         - 各H2に使う事実のIDを facts に入れる（無ければ空配列）。同じ事実を複数のH2に割り当てない
         - 各H2のH3は0〜3個。H3が無くても答えられる見出しには付けない
@@ -577,6 +653,12 @@ class SeoArticlePipeline
         - 同じ事実・同じ説明・同じ手順を2回以上書かない。前の見出しで説明した内容は「前述の〜」と短く触れるだけにする
         - 自社だけが持つ情報は「支援の現場では」「実際の運用では」のように書き、会社名は出さない。内容を誇張・変更しない。IDは付けない
         - 体験談、架空の事例、架空の調査、架空の専門家コメントを作らない（自社だけが持つ情報に書かれたものは使ってよい）
+        - 自社だけが持つ情報を使う箇所では、数値・手順・結果をそのまま具体的に書き、一般論で薄めない
+        - 公的機関・検索エンジン・企業の公式文書が「推奨」「目安」「案」「例」としている内容を、「必須」「義務」「確定したルール」のように書かない。文書の対象（行政機関向け、特定の業種向けなど）が限られる場合はそれを明記する
+        - 使える事実に書かれていない評価基準・ペナルティ・義務・禁止事項を推測で書かない
+        - 見出しごとに段落の数や長さを変え、すべての見出しを同じ型（同じ段落数・同じ文数）にしない
+        - 「〜が重要です」「〜が求められます」「〜につながります」のような抽象的な結びは記事全体で3回まで。代わりに具体的な行動・条件・例を書く
+        - 関連記事のキーワードを使うときは文の一部として自然に入れ、複数の語句を続けて並べない
         - 会社名・サービス名・問い合わせ先・料金プランなどの宣伝を書かない（宣伝は別の枠で表示される）
         - 「〜が重要です」「〜しましょう」を連発しない。「いかがでしたか」「この記事では」「本記事では」「今回は」は使わない
         - 構成の後に「## よくある質問」（各質問は「### 質問文」、回答は2〜3文）を書く
@@ -592,7 +674,7 @@ class SeoArticlePipeline
     def evaluate(column, body, brief)
       job = EvaluateColumnQualityJob.new
       target = Struct.new(:title, :keyword, :genre, :body).new(
-        column.title, column.keyword.presence || brief["keyword"], column.genre, body
+        column.title, primary_keyword(column.keyword) || brief["keyword"], column.genre, body
       )
       structure = job.send(:analyze_body_structure, body)
       prompt = GptGenerationLocale.prepare_user_prompt(job.send(:build_evaluation_prompt, target, structure))
@@ -603,15 +685,104 @@ class SeoArticlePipeline
       nil
     end
 
+    # 既存記事の書き直し用の厳格な採点。外部の編集者が公開可否を判断する水準で、本文全体を読んで採点する
+    def strict_evaluate(column, body, brief, insights = [])
+      payload = {
+        model: eval_model,
+        messages: [
+          { role: "system", content: "あなたは専門メディアの編集長です。公開してよい品質かを厳しく判定し、指定のJSONだけを返します。" },
+          { role: "user", content: strict_evaluation_prompt(column, body, brief, insights) }
+        ],
+        response_format: { type: "json_object" }
+      }
+      if reasoning_model?(eval_model)
+        payload[:reasoning_effort] = "medium"
+        payload[:max_completion_tokens] = 8_000
+      else
+        payload[:temperature] = 0.2
+        payload[:max_tokens] = 3_000
+      end
+
+      res = post_json(CHAT_URL, payload, read_timeout: 300)
+      data = parse_json_object(res&.dig("choices", 0, "message", "content"))
+      return nil unless data.is_a?(Hash)
+
+      axes = EvaluateColumnQualityJob::AXIS_KEYS.index_with do |key|
+        axis = data.dig("axes", key) || {}
+        { score: axis["score"].to_i.clamp(0, 20), note: axis["note"].to_s.strip }
+      end
+      overall = axes.values.sum { |a| a[:score] }.to_f
+      return nil unless overall.positive?
+
+      {
+        overall_score: overall,
+        metrics: {
+          axes: axes,
+          feedback: data["feedback"].to_s.strip,
+          issues: Array(data["issues"]).map(&:to_s).reject(&:blank?).first(10),
+          evaluator: eval_model
+        }
+      }
+    rescue StandardError => e
+      Rails.logger.warn("[SeoArticlePipeline] strict evaluation failed: #{e.class}: #{e.message}")
+      nil
+    end
+
+    def strict_evaluation_prompt(column, body, brief, insights)
+      <<~PROMPT
+        次の記事を、専門メディアの編集長として厳しく採点してください。各軸0〜20点の整数、合計100点です。
+
+        【採点の目安】
+        - 80点以上: 編集者が手を入れずにそのまま公開できる。一次情報・正確さ・読みやすさがそろっている
+        - 60〜70点台: 構成は整っているが、一般論中心・具体性不足・小さな誤りがある
+        - 50点台以下: 誤った記述、文章として成立しない箇所、他サイトと差がない内容
+        AIが一般的な知識をまとめただけの記事は、文章が整っていても65点を超えない。
+
+        【評価軸と減点の決まり】
+        - structure（構成・検索意図）: 検索した人の疑問に答える順か。結論が先にあるか。見出しの重複や目次の重複は減点
+        - seo（キーワードの使い方）: メインキーワードが自然な日本語で入っているか。キーワードを並べただけの文字列・不自然な連結が1か所でもあれば5点以下
+        - readability（読みやすさ・編集品質）: 段落や文の型が全見出しで同じ、「〜が重要です」「〜が求められます」などの抽象的な結びが多い、といったAI特有の単調さは減点
+        - usefulness（正確性・具体性）: 公式情報の誤読や誇張（推奨を必須と書く、ガイドライン案や対象が限られる文書を一般の義務のように書く、出典にない評価基準やペナルティを断定する等）が1つでもあれば10点以下。読者が次に取る行動が具体的に分かるか
+        - originality（経験・独自性）: 下記「運営者の一次情報」の具体的な数値・手順・結果が本文で使われているか。一次情報が本文に無く一般論のまとめなら8点以下。上位記事に無い視点があるか
+
+        【記事情報】
+        タイトル: #{column.title}
+        メインキーワード: #{primary_keyword(column.keyword) || brief["keyword"]}
+
+        【運営者の一次情報（本文に出てくる場合は事実として扱う。作り話ではない）】
+        #{insights_block(insights)}
+
+        【記事本文（全文）】
+        #{body.to_s.sub(/\{::options[^}]*\}\s*\z/, "").truncate(24_000)}
+
+        【出力（JSONのみ）】
+        {
+          "axes": {
+            "structure":   { "score": 0, "note": "根拠1文" },
+            "seo":         { "score": 0, "note": "根拠1文" },
+            "readability": { "score": 0, "note": "根拠1文" },
+            "usefulness":  { "score": 0, "note": "根拠1文" },
+            "originality": { "score": 0, "note": "根拠1文" }
+          },
+          "issues": ["直すべき具体的な箇所（本文を短く引用し、どう直すか）"],
+          "feedback": "2〜3文の総評"
+        }
+      PROMPT
+    end
+
     def rewrite_article(column, writing_prompt_text, raw, evaluation)
       axes = evaluation.dig(:metrics, :axes) || {}
       notes = axes.map { |key, axis| "- #{key}: #{axis[:score]}/20 #{axis[:note]}" }.join("\n")
+      issues = Array(evaluation.dig(:metrics, :issues))
       prompt = <<~PROMPT
-        次の記事は採点で#{evaluation[:overall_score]}点でした（基準#{min_score.round}点）。採点の指摘を直して、記事全体を書き直してください。
+        次の記事は採点で#{evaluation[:overall_score]}点でした。採点の指摘を直して、記事全体を書き直してください。
 
         【採点】
         #{notes}
         総評: #{evaluation.dig(:metrics, :feedback)}
+
+        【必ず直す箇所】
+        #{issues.any? ? issues.map { |i| "- #{i}" }.join("\n") : "- （個別の指摘なし）"}
 
         【直し方】
         - 点数の低い項目の指摘に対応する箇所を重点的に直す
@@ -725,7 +896,8 @@ class SeoArticlePipeline
     # 「海外SEO 始め方」のような検索語句の空白を「海外SEOの始め方」にする（見出し・descriptionのみ）
     # 対象はキーワード（空白を含む検索語句）だけ。「海外SEO 費用 相場」→「海外SEOの費用相場」
     def naturalize_query(text, keywords = [])
-      Array(keywords).map { |k| k.to_s.strip }.select { |k| k.match?(/\s/) }.sort_by { |k| -k.length }.reduce(text.to_s) do |acc, kw|
+      # 4語以上はタグの羅列なので対象外（全部をつなげると文章にならない）
+      Array(keywords).map { |k| k.to_s.strip }.select { |k| k.match?(/\s/) && k.split(/\s+/).size <= 3 }.sort_by { |k| -k.length }.reduce(text.to_s) do |acc, kw|
         parts = kw.split(/\s+/)
         natural = parts.first + "の" + parts.drop(1).join
         # 空白の入り方が違う形（「海外SEO 費用相場」など）もまとめて直す

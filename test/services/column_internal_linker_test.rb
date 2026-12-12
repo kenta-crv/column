@@ -17,4 +17,9 @@ class ColumnInternalLinkerTest < ActiveSupport::TestCase
     out = ColumnInternalLinker.apply(html, [[Target.new("海外SEOの費用相場", "海外SEO 費用 相場"), "/columns/cost"]])
     refute_includes out, "/columns/cost"
   end
+  test "a keyword field with many words links only the first two words" do
+    html = "<p>AI記事生成の失敗原因を先に確認します。</p>"
+    out = ColumnInternalLinker.apply(html, [[Target.new("AI記事が上位表示されない原因と対策", "AI記事生成 失敗原因 SEO記事 ピラー記事 クラスター記事"), "/columns/fail"]])
+    assert_includes out, %(<a href="/columns/fail" class="column-inline-link">AI記事生成の失敗原因</a>)
+  end
 end

@@ -835,10 +835,17 @@ class ColumnsController < ApplicationController
             begin
               column.update_columns(generation_status: "generating")
               GenerationChannelBroadcaster.broadcast(column.reload)
-              GptGenerationLocale.with_language(column) { SeoArticlePipeline.generate!(column) }
+              GptGenerationLocale.with_language(column) { SeoArticlePipeline.generate!(column, strict: true) }
               column.reload.update_columns(generation_status: "completed")
               GenerationChannelBroadcaster.broadcast(column.reload)
+              BulkRewriteLog.record(column, passed: true, score: column.quality_score)
               Rails.logger.info("[BulkRewrite] completed column_id=#{column_id}")
+            rescue SeoArticlePipeline::QualityGateError => e
+              # 基準点に届かない場合は元の本文のまま次の記事へ進む
+              column.update_columns(generation_status: "completed")
+              GenerationChannelBroadcaster.broadcast(column.reload)
+              BulkRewriteLog.record(column, passed: false, score: e.score, feedback: e.feedback)
+              Rails.logger.warn("[BulkRewrite] kept original body column_id=#{column_id} score=#{e.score}")
             rescue GenerationQuota::ExceededError => e
               column.update_columns(generation_status: "completed")
               GenerationChannelBroadcaster.broadcast(column_id: column_id, status: "quota_exceeded", title: column.title, message: e.message)
@@ -846,6 +853,7 @@ class ColumnsController < ApplicationController
               break
             rescue => e
               column.update_columns(generation_status: "completed")
+              BulkRewriteLog.record(column, passed: false, score: nil, feedback: "#{e.class}: #{e.message}".truncate(300))
               Rails.logger.error("[BulkRewrite] column_id=#{column_id} #{e.class}: #{e.message}")
             end
           end

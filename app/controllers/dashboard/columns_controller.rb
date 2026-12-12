@@ -117,7 +117,8 @@ class Dashboard::ColumnsController < ApplicationController
       queued_count: generation_counts["queued"].to_i,
       generating_count: generation_counts["generating"].to_i,
       columns: columns.map { |c| { id: c.id, title: c.title, status: c.generation_status } },
-      recently_completed: recently_completed
+      recently_completed: recently_completed,
+      rewrite_results: acting_as_admin? ? BulkRewriteLog.entries.first(30) : []
     }
   end
 
