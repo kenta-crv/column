@@ -19,9 +19,9 @@ require "nokogiri"
 # ENV（.env）
 #   ARTICLE_PIPELINE=legacy          旧生成（GptPillarGenerator / GptArticleGenerator）に戻す
 #   ARTICLE_WRITER_MODEL             構成・執筆・書き直しのモデル（既定: gemini-3.8-flash。claude- で始まると Anthropic API、gemini- で始まると Gemini API）
-#   ARTICLE_RESEARCH_MODEL           Web調査のモデル（OpenAI。既定: gpt-5.4-nano）
+#   ARTICLE_RESEARCH_MODEL           Web調査のモデル（OpenAI。既定: gpt-5.4-mini）
 #   ARTICLE_WEB_RESEARCH=false       Web調査を止める
-#   ARTICLE_RESEARCH_MAX_SEARCHES    1記事あたりの検索回数上限（既定: 3）
+#   ARTICLE_RESEARCH_MAX_SEARCHES    1記事あたりの検索回数上限（既定: 5）
 #   ARTICLE_COMPETITOR_PAGES         取得する上位記事の数（既定: 5、0で取得しない）
 #   ARTICLE_MAX_REWRITES             書き直しの上限回数（既定: 2）
 #   ARTICLE_EVAL_MODEL               採点のモデル（OpenAI。既定: gpt-5.4-mini）
@@ -73,7 +73,7 @@ class SeoArticlePipeline
     end
 
     def research_model
-      model = ENV["ARTICLE_RESEARCH_MODEL"].presence || "gpt-5.4-nano"
+      model = ENV["ARTICLE_RESEARCH_MODEL"].presence || "gpt-5.4-mini"
       anthropic_model?(model) || gemini_model?(model) ? "gpt-5.4-nano" : model # Web調査は OpenAI の web_search を使う
     end
 
@@ -107,7 +107,7 @@ class SeoArticlePipeline
     end
 
     def max_searches
-      value = ENV.fetch("ARTICLE_RESEARCH_MAX_SEARCHES", "3").to_i
+      value = ENV.fetch("ARTICLE_RESEARCH_MAX_SEARCHES", "5").to_i
       value.positive? ? [value, 8].min : 3
     end
 
@@ -408,6 +408,7 @@ class SeoArticlePipeline
            - 他社ブログやまとめ記事の意見は事実として扱わない
            - 公式の立場は「求めていること」だけでなく「問題にしないこと」「必須ではないこと」も、明記されていれば集める（読者が誤解しやすい点を正すため）
            - 指針・ガイドラインは、対象（行政機関向け・特定の業種向けなど）と位置付け（案・努力義務・推奨など）を fact の文中に書く
+           - 公開年・更新年が分かる場合は fact の文中に書く（例:「2023年の公式ブログでは」）。後の発表で統合・廃止された仕組みは、その事実も確認できれば書く
            - ページで確認できない内容、推測、古い年度の数値を最新のように書くことは禁止
         4. 出典URLは実際に開いたページのURLをそのまま書く
         5. メインキーワードの検索結果で上位に表示されたページ（広告・動画・SNSを除く記事ページ）を、表示順に最大8件 top_results に入れる
@@ -537,7 +538,7 @@ class SeoArticlePipeline
         - 業界構造や一般論の解説だけのH2は作らない
         - 自社だけが持つ情報が3件以上あり記事テーマに関係する場合は、それを主役にしたH2を1つ設ける（例:「実際に記事を見直して分かったこと」）。見出しに会社名は入れない
         - 各H2の example に、本文に入れる具体物を1つ決める（記入例・言い換え前後の文例・判断表・確認項目・手順など）。実在の事例として書けないものは「例」として示す
-        - 各H2に使う事実のIDを facts に入れる（無ければ空配列）。同じ事実を複数のH2に割り当てない
+        - 各H2に使う事実のIDを facts に入れる（無ければ空配列）。その見出しの答えを直接支える事実だけを入れ、関係の薄い事実を埋め合わせで入れない。同じ事実を複数のH2に割り当てない
         - 各H2のH3は0〜3個。H3が無くても答えられる見出しには付けない
         - 検索意図が費用・相場・期間など数値を求める場合、数値の事実を使う見出しを最初のH2にする
         - 見出しは日本語で書き、不要な英単語を混ぜない
@@ -660,6 +661,13 @@ class SeoArticlePipeline
         - 読者が記事を読んだ後に何から始めればよいかが分かるよう、最初の一歩を具体的に書く
         - 体験談、架空の事例、架空の調査、架空の専門家コメントを作らない（自社だけが持つ情報に書かれたものは使ってよい）
         - 自社だけが持つ情報を使う箇所では、数値・手順・結果をそのまま具体的に書き、一般論で薄めない
+        - 自社だけが持つ情報に書かれていない結果・効果・評価（「高評価を得た」「順位が上がった」「80点を超えた」など）を作らない。改善前後の表を作る場合も、書かれていない項目は行にしない
+        - 公式の立場（推奨・許可・禁止・要件）を述べる文は、使える事実にあるものだけを書く。使える事実に無ければ、その点には触れない（よくある質問でも同じ）
+        - 年の古い公式発表を使うときは「2023年の公式ブログでは」のように時点を示し、現在も同じ仕組みが続いているかのように書かない
+        - 「完全に」「唯一の」「必ず〜できる」「抜本的」「飛躍的」のような言い切り・誇張を使わない
+        - 「ペナルティを受ける」「検索結果から除外される」「順位が下がる」などの結果は、使える事実に書かれている場合だけ書く
+        - 「例：」で示す文例には、実績のように読める具体的な数値（「30日で半減」など）を入れない
+        - よくある質問は、メインキーワードで検索した読者が実際に持つ疑問だけにする。使える事実に合わせて話題を広げない
         - 公的機関・検索エンジン・企業の公式文書が「推奨」「目安」「案」「例」としている内容を、「必須」「義務」「確定したルール」のように書かない。文書の対象（行政機関向け、特定の業種向けなど）が限られる場合はそれを明記する
         - 使える事実に書かれていない評価基準・ペナルティ・義務・禁止事項を推測で書かない
         - 見出しごとに段落の数や長さを変え、すべての見出しを同じ型（同じ段落数・同じ文数）にしない
