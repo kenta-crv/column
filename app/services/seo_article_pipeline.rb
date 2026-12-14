@@ -142,7 +142,7 @@ class SeoArticlePipeline
 
       ensure_not_cancelled!(column)
       brief = build_brief(column, type, genre, context, research, lang, insights)
-      raise ColumnBodyGenerator::EmptyOutputError, "記事構成の生成に失敗しました（#{last_error}）" if brief.nil?
+      raise ColumnBodyGenerator::EmptyOutputError, "記事構成の生成に失敗しました（#{last_error} / 執筆モデル: #{writer_model}）" if brief.nil?
 
       ensure_not_cancelled!(column)
       prompt = writing_prompt(column, type, brief, research, lang, insights, related)
@@ -462,13 +462,21 @@ class SeoArticlePipeline
       range = LENGTH_TARGETS.fetch(lang).fetch(type)
       prompt = brief_prompt(column, type, genre, context, research, lang, range, insights)
 
-      2.times do
-        res = chat(prompt, json: true, max_tokens: 6_000)
+      3.times do
+        res = chat(prompt, json: true, max_tokens: 8_000)
         data = parse_json_object(res)
-        next unless data.is_a?(Hash)
+        # 配列で返ることがあるので、最初のオブジェクトを使う
+        data = data.find { |d| d.is_a?(Hash) } if data.is_a?(Array)
+        unless data.is_a?(Hash)
+          remember_error!("記事構成をJSONとして読めませんでした（#{data.class} / 応答#{res.to_s.length}字: #{res.to_s[0, 80].inspect}）") if res.present?
+          next
+        end
 
         outline = Array(data["outline"]).select { |h| h.is_a?(Hash) && h["h2"].to_s.strip.present? }
-        next if outline.size < 3
+        if outline.size < 3
+          remember_error!("記事構成の見出しが#{outline.size}個しかありません（キー: #{data.keys.first(8).join(",")}）")
+          next
+        end
 
         data["outline"] = outline
         target = data["target_length"].to_i
@@ -991,7 +999,9 @@ class SeoArticlePipeline
       end
 
       res = post_json(CHAT_URL, payload, read_timeout: timeout)
-      res&.dig("choices", 0, "message", "content")
+      text = res&.dig("choices", 0, "message", "content")
+      remember_error!("#{model}: 空の応答（#{res.dig("choices", 0, "finish_reason")}）") if res && text.blank?
+      text
     end
 
     def lang_ja?(_column)
