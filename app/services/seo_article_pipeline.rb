@@ -58,6 +58,16 @@ class SeoArticlePipeline
 
   BANNED_PHRASES = %w[いかがでしたか この記事では 本記事では 今回は].freeze
 
+  # 採点前の自己点検で直す項目（記事内の該当する文を探して直す）
+  SELF_REVIEW_CHECKS = [
+    "使ってよい事実に書かれていない「ペナルティ」「除外」「順位低下」「義務」「必須」「禁止」などの断定。事実の範囲の言い方に弱めるか削る",
+    "公式が「推奨」「案」「場合により」としていることを、一般の要件のように書いている文。位置付けと対象を正しく書く",
+    "記事テーマ（タイトルの疑問）と関係の薄い段落・表の行・よくある質問。削る",
+    "「〜が重要です」「〜が求められます」「〜につながります」「〜が不可欠です」で終わる抽象的な文。具体的な手順・判断基準・条件に置き換える",
+    "運営者の一次情報と違う数値・言い換え・誇張（「3語以上」を「4語以上」と変えるなど）。一次情報どおりに直す",
+    "「完全に」「唯一の」「抜本的」「飛躍的」「極めて」などの言い過ぎ"
+  ].freeze
+
   class << self
     def enabled?
       ENV.fetch("ARTICLE_PIPELINE", "v2").to_s.strip.downcase != "legacy"
@@ -163,8 +173,13 @@ class SeoArticlePipeline
         evaluation = apply_mechanical_checks(evaluation, body, tag_words)
         score = evaluation&.dig(:overall_score).to_f
         Rails.logger.info("[SeoArticlePipeline] score=#{score} rewrite=#{rewrites} strict=#{strict} column_id=#{column.id}")
-        best = { body: body, evaluation: evaluation, score: score } if best.nil? || score > best[:score]
+        best = { body: body, raw: raw, evaluation: evaluation, score: score } if best.nil? || score > best[:score]
         break if evaluation.nil? || score >= threshold || rewrites >= max_rewrites
+
+        # 直して点が下がった場合は、一番点の高かった版から直し直す
+        raw = best[:raw]
+        evaluation = best[:evaluation]
+        score = best[:score]
 
         ensure_not_cancelled!(column)
         if score >= 60 && Array(evaluation.dig(:metrics, :issues)).any?
@@ -780,7 +795,7 @@ class SeoArticlePipeline
         - structure（構成・検索意図）: 検索した人の疑問に答える順か。結論が先にあるか。見出しの重複や目次の重複は減点
         - seo（キーワードの使い方）: メインキーワードが自然な日本語で入っているか。キーワードを並べただけの文字列・不自然な連結が1か所でもあれば5点以下
         - readability（読みやすさ・編集品質）: 段落や文の型が全見出しで同じ、「〜が重要です」「〜が求められます」などの抽象的な結びが多い、といったAI特有の単調さは減点
-        - usefulness（正確性・具体性）: 公式情報の誤読や誇張（推奨を必須と書く、ガイドライン案や対象が限られる文書を一般の義務のように書く、出典にない評価基準やペナルティを断定する等）が1つでもあれば10点以下。読者が次に取る行動が具体的に分かるか
+        - usefulness（正確性・具体性）: 公式情報の誤読や誇張（推奨を必須と書く、ガイドライン案や対象が限られる文書を一般の義務のように書く、出典にない評価基準やペナルティを断定する等）は1か所につき3点減点（事実と逆の記述は1か所で10点以下）。読者が次に取る行動が具体的に分かるか
         - originality（経験・独自性）: 下記「運営者の一次情報」の具体的な数値・手順・結果が本文で使われているか。一次情報が本文に無く一般論のまとめなら8点以下。上位記事に無い視点があるか
 
         【記事情報】
@@ -808,14 +823,17 @@ class SeoArticlePipeline
       PROMPT
     end
 
-    # 採点で指摘された文だけを直す。置き換え前後の文をJSONで受け取り、本文に完全一致する箇所だけを置き換える
+    # 採点で指摘された箇所だけを直す。本文を段落（空行区切り）に番号を付けて渡し、直す段落の番号と直した段落を受け取る
     def patch_article(raw, evaluation, research, insights)
       issues = Array(evaluation.dig(:metrics, :issues))
       axes = evaluation.dig(:metrics, :axes) || {}
+      blocks = raw.to_s.split(/\n{2,}/)
+      numbered = blocks.each_with_index.map { |blk, i| "<<#{i + 1}>>\n#{blk}" }.join("\n\n")
       prompt = <<~PROMPT
-        次の記事の、採点で指摘された箇所だけを直してください。記事全体は書き直しません。
+        次の記事の、指摘に当てはまる段落だけを直してください。記事全体は書き直しません。
+        記事は段落ごとに <<番号>> を付けています。
 
-        【指摘】
+        【指摘・確認項目】
         #{issues.map { |i| "- #{i}" }.join("\n")}
         #{axes.map { |k, a| "- #{k}: #{a[:note]}" }.join("\n")}
 
@@ -826,18 +844,18 @@ class SeoArticlePipeline
         #{insights_block(insights)}
 
         【直し方】
-        - before には記事の中の文を一字一句そのまま書く（1文〜1段落）。after に直した文を書く
+        - 直す段落の番号を block に、直した段落全体を after に書く。見出し行（## / ###）は変えない
+        - 段落ごと削る場合は after を空文字にする（よくある質問を削るときは、質問の見出しの段落と回答の段落の両方を削る）
         - 出典のない断定（ペナルティ・除外・義務・必須など）は、使ってよい事実の範囲に弱めるか削る
-        - 記事テーマと関係の薄い段落やよくある質問は、after を空文字にして削る
         - 抽象的な文は、具体的な手順・条件・例に置き換える。例の中に実績のような数値は入れない
-        - [F1] や ［1］ などの出典番号は消さない
-        - 10か所まで
+        - [F1] などの出典IDは消さない。表やリストの形は保つ
+        - 直す段落は12個まで。直す必要のない段落は出力しない
 
         【出力（JSONのみ）】
-        { "edits": [ { "before": "記事の中の文そのまま", "after": "直した文" } ] }
+        { "edits": [ { "block": 12, "after": "直した段落全体" } ] }
 
         【記事】
-        #{raw}
+        #{numbered}
       PROMPT
 
       payload = {
@@ -847,25 +865,29 @@ class SeoArticlePipeline
       }
       if reasoning_model?(eval_model)
         payload[:reasoning_effort] = "medium"
-        payload[:max_completion_tokens] = 12_000
+        payload[:max_completion_tokens] = 14_000
       else
         payload[:temperature] = 0.2
-        payload[:max_tokens] = 6_000
+        payload[:max_tokens] = 8_000
       end
       res = post_json(CHAT_URL, payload, read_timeout: 300)
       data = parse_json_object(res&.dig("choices", 0, "message", "content"))
       edits = data.is_a?(Hash) ? Array(data["edits"]) : []
-      text = raw.dup
       applied = 0
-      edits.first(10).each do |e|
-        before = e.is_a?(Hash) ? e["before"].to_s : ""
-        next if before.strip.length < 8 || !text.include?(before)
+      edits.first(12).each do |e|
+        next unless e.is_a?(Hash)
 
-        text = text.sub(before, e["after"].to_s)
+        idx = e["block"].to_i - 1
+        next unless idx.between?(0, blocks.size - 1)
+        next if blocks[idx].start_with?("#") && !e["after"].to_s.start_with?("#") && e["after"].to_s.strip.present?
+
+        blocks[idx] = e["after"].to_s.strip
         applied += 1
       end
       Rails.logger.info("[SeoArticlePipeline] patch applied=#{applied}/#{edits.size}")
-      applied.positive? ? text.gsub(/\n{3,}/, "\n\n") : nil
+      return nil unless applied.positive?
+
+      blocks.reject(&:blank?).join("\n\n")
     rescue StandardError => e
       Rails.logger.warn("[SeoArticlePipeline] patch failed: #{e.class}: #{e.message}")
       nil
@@ -1085,7 +1107,7 @@ class SeoArticlePipeline
       payload[:response_format] = { type: "json_object" } if json
       if reasoning_model?(model)
         payload[:reasoning_effort] = reasoning_effort
-        payload[:max_completion_tokens] = max_tokens
+        payload[:max_completion_tokens] = max_tokens + 12_000 # 考える段階のトークンも上限に含まれるため余裕を持たせる
       else
         payload[:temperature] = json ? 0.3 : 0.5
         payload[:max_tokens] = [max_tokens, 16_000].min
