@@ -167,10 +167,18 @@ class SeoArticlePipeline
         break if evaluation.nil? || score >= threshold || rewrites >= max_rewrites
 
         ensure_not_cancelled!(column)
-        rewritten = rewrite_article(column, prompt, raw, evaluation)
-        break if rewritten.blank?
+        if score >= 60 && Array(evaluation.dig(:metrics, :issues)).any?
+          # 構成は良く、個別の記述に問題がある場合は、指摘箇所だけを直す（良い部分を崩さない）
+          patched = patch_article(raw, evaluation, research, insights)
+          break if patched.nil?
 
-        raw = enforce_length(rewritten, brief, type, lang)
+          raw = patched
+        else
+          rewritten = rewrite_article(column, prompt, raw, evaluation)
+          break if rewritten.blank?
+
+          raw = enforce_length(rewritten, brief, type, lang)
+        end
         rewrites += 1
       end
 
@@ -694,7 +702,29 @@ class SeoArticlePipeline
     # ==========================================================
     # 厳格な採点（記事全文を読み、専門メディアの編集長が公開可否を判断する水準）。
     # 旧来の EvaluateColumnQualityJob の評価軸は使わない
+    # 採点は1回ごとのぶれが大きい（同じ記事で±10点）ため、2回採点して平均する
     def strict_evaluate(column, body, brief, insights = [])
+      results = 2.times.map { Thread.new { strict_evaluate_once(column, body, brief, insights) } }.map(&:value).compact
+      return nil if results.empty?
+      return results.first if results.size == 1
+
+      axes = results.first[:metrics][:axes].keys.index_with do |key|
+        scores = results.map { |r| r[:metrics][:axes][key][:score].to_i }
+        low = results.min_by { |r| r[:metrics][:axes][key][:score].to_i }
+        { score: (scores.sum / scores.size.to_f).round, note: low[:metrics][:axes][key][:note] }
+      end
+      {
+        overall_score: axes.values.sum { |a| a[:score] }.to_f,
+        metrics: {
+          axes: axes,
+          feedback: results.map { |r| r[:metrics][:feedback] }.join(" / "),
+          issues: results.flat_map { |r| r[:metrics][:issues] }.uniq.first(12),
+          evaluator: eval_model
+        }
+      }
+    end
+
+    def strict_evaluate_once(column, body, brief, insights = [])
       payload = {
         model: eval_model,
         messages: [
@@ -776,6 +806,69 @@ class SeoArticlePipeline
           "feedback": "2〜3文の総評"
         }
       PROMPT
+    end
+
+    # 採点で指摘された文だけを直す。置き換え前後の文をJSONで受け取り、本文に完全一致する箇所だけを置き換える
+    def patch_article(raw, evaluation, research, insights)
+      issues = Array(evaluation.dig(:metrics, :issues))
+      axes = evaluation.dig(:metrics, :axes) || {}
+      prompt = <<~PROMPT
+        次の記事の、採点で指摘された箇所だけを直してください。記事全体は書き直しません。
+
+        【指摘】
+        #{issues.map { |i| "- #{i}" }.join("\n")}
+        #{axes.map { |k, a| "- #{k}: #{a[:note]}" }.join("\n")}
+
+        【使ってよい事実（これ以外の数値・公式の立場・結果は書かない）】
+        #{facts_block(research[:facts])}
+
+        【運営者の一次情報（内容を変えずに使う）】
+        #{insights_block(insights)}
+
+        【直し方】
+        - before には記事の中の文を一字一句そのまま書く（1文〜1段落）。after に直した文を書く
+        - 出典のない断定（ペナルティ・除外・義務・必須など）は、使ってよい事実の範囲に弱めるか削る
+        - 記事テーマと関係の薄い段落やよくある質問は、after を空文字にして削る
+        - 抽象的な文は、具体的な手順・条件・例に置き換える。例の中に実績のような数値は入れない
+        - [F1] や ［1］ などの出典番号は消さない
+        - 10か所まで
+
+        【出力（JSONのみ）】
+        { "edits": [ { "before": "記事の中の文そのまま", "after": "直した文" } ] }
+
+        【記事】
+        #{raw}
+      PROMPT
+
+      payload = {
+        model: eval_model,
+        messages: [{ role: "user", content: prompt }],
+        response_format: { type: "json_object" }
+      }
+      if reasoning_model?(eval_model)
+        payload[:reasoning_effort] = "medium"
+        payload[:max_completion_tokens] = 12_000
+      else
+        payload[:temperature] = 0.2
+        payload[:max_tokens] = 6_000
+      end
+      res = post_json(CHAT_URL, payload, read_timeout: 300)
+      data = parse_json_object(res&.dig("choices", 0, "message", "content"))
+      edits = data.is_a?(Hash) ? Array(data["edits"]) : []
+      text = raw.dup
+      applied = 0
+      edits.first(10).each do |e|
+        before = e.is_a?(Hash) ? e["before"].to_s : ""
+        next if before.strip.length < 8 || !text.include?(before)
+
+        text = text.sub(before, e["after"].to_s)
+        applied += 1
+      end
+      Rails.logger.info("[SeoArticlePipeline] patch applied=#{applied}/#{edits.size}")
+      applied.positive? ? text.gsub(/\n{3,}/, "\n\n") : nil
+    rescue StandardError => e
+      Rails.logger.warn("[SeoArticlePipeline] patch failed: #{e.class}: #{e.message}")
+      nil
     end
 
     def rewrite_article(column, writing_prompt_text, raw, evaluation)
@@ -1061,17 +1154,17 @@ class SeoArticlePipeline
       req.body = payload.to_json
 
       res = nil
-      3.times do |attempt|
+      5.times do |attempt|
         res = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true, open_timeout: 20, read_timeout: read_timeout) do |http|
           http.request(req)
         end
         # 1日の上限は待っても回復しないので再送しない
         break if GenerationQuota.daily_limit_response?(res.code, res.body)
         # 混雑（429/503/529）は少し待って再送する
-        break unless %w[429 503 529].include?(res.code.to_s) && attempt < 2
+        break unless %w[429 500 503 529].include?(res.code.to_s) && attempt < 4
 
         Rails.logger.warn("[SeoArticlePipeline] #{uri.host} #{res.code}, retrying")
-        sleep(5 * (attempt + 1))
+        sleep([10, 20, 40, 60][attempt])
       end
 
       if res.is_a?(Net::HTTPSuccess)
