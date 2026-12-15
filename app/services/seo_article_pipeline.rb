@@ -1140,6 +1140,8 @@ class SeoArticlePipeline
     def gemini_chat(model, system, prompt, json:, max_tokens:, timeout:)
       config = { maxOutputTokens: [max_tokens + 8_000, 64_000].min } # 思考トークンも出力枠を使うため余裕を持たせる
       config[:responseMimeType] = "application/json" if json
+      level = ENV["ARTICLE_GEMINI_THINKING"].to_s.strip.downcase
+      config[:thinkingConfig] = { thinkingLevel: level } if %w[low medium high].include?(level)
       payload = {
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: "user", parts: [{ text: prompt }] }],

@@ -253,11 +253,11 @@ module GptGenerationLocale
     FAILURE_BODY_PATTERNS.any? { |pattern| value.match?(pattern) }
   end
 
-  # gpt-5 / gpt-6 / o 系は temperature などサンプリングパラメータを拒否する。
+  # gpt-5 / o 系は temperature などサンプリングパラメータを拒否する。
   def sampling_parameters_supported?(model)
     name = model.to_s.downcase
     return true if name.include?("chat")
-    return false if name.match?(/\A(o1|o3|o4|gpt-5|gpt-6)/)
+    return false if name.match?(/\A(o1|o3|o4|gpt-5)/)
 
     true
   end
