@@ -24,4 +24,15 @@ module BulkRewriteLog
   def entries
     Array(Rails.cache.read(CACHE_KEY))
   end
+
+  # 書き直す前の本文を残す（元に戻すとき用）
+  def keep_previous_body(column)
+    Rails.cache.write("bulk_rewrite_previous_body:#{column.id}", column.body.to_s, expires_in: 90.days)
+  rescue StandardError => e
+    Rails.logger.warn("[BulkRewriteLog] #{e.class}: #{e.message}")
+  end
+
+  def previous_body(column_id)
+    Rails.cache.read("bulk_rewrite_previous_body:#{column_id}")
+  end
 end

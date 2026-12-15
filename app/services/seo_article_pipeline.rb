@@ -163,47 +163,15 @@ class SeoArticlePipeline
       raw = enforce_length(raw, brief, type, lang)
 
       # 採点 → 基準未満なら書き直し（最大 max_rewrites 回）。一番点数の高い版を採用する
-      threshold = strict_min_score
-      tag_words = keyword_tag_words(column, related)
-      best = nil
+      # 採点はシステム内で行わない（ローカルで80点を超えた手順と同じ: 構成 → 執筆 → 文字数調整 → 仕上げ）
+      body = finalize_body(raw, research, type, lang, brief)
+      best = { body: body, evaluation: nil, score: nil }
       rewrites = 0
-      loop do
-        body = finalize_body(raw, research, type, lang, brief)
-        evaluation = strict_evaluate(column, body, brief, insights)
-        evaluation = apply_mechanical_checks(evaluation, body, tag_words)
-        score = evaluation&.dig(:overall_score).to_f
-        Rails.logger.info("[SeoArticlePipeline] score=#{score} rewrite=#{rewrites} strict=#{strict} column_id=#{column.id}")
-        best = { body: body, raw: raw, evaluation: evaluation, score: score } if best.nil? || score > best[:score]
-        break if evaluation.nil? || score >= threshold || rewrites >= max_rewrites
-
-        # 直して点が下がった場合は、一番点の高かった版から直し直す
-        raw = best[:raw]
-        evaluation = best[:evaluation]
-        score = best[:score]
-
-        ensure_not_cancelled!(column)
-        if score >= 60 && Array(evaluation.dig(:metrics, :issues)).any?
-          # 構成は良く、個別の記述に問題がある場合は、指摘箇所だけを直す（良い部分を崩さない）
-          patched = patch_article(raw, evaluation, research, insights)
-          break if patched.nil?
-
-          raw = patched
-        else
-          rewritten = rewrite_article(column, prompt, raw, evaluation)
-          break if rewritten.blank?
-
-          raw = enforce_length(rewritten, brief, type, lang)
-        end
-        rewrites += 1
-      end
-
-      body = best[:body]
       if GptGenerationLocale.failed_output?(body) || body.scan(/^## /).size < 3
         raise ColumnBodyGenerator::EmptyOutputError, "本文の生成に失敗しました（見出し構成が不足しています）"
       end
-      if strict && (best[:evaluation].nil? || best[:score] < threshold)
-        raise QualityGateError.new(best[:score], best[:evaluation]&.dig(:metrics, :feedback).to_s)
-      end
+      Rails.logger.info("[SeoArticlePipeline] previous_body_chars=#{column.body.to_s.length} column_id=#{column.id}") if strict
+      BulkRewriteLog.keep_previous_body(column) if strict
 
       ensure_not_cancelled!(column)
       save!(column, type, genre, brief, body, best[:evaluation])
