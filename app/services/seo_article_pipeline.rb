@@ -168,12 +168,13 @@ class SeoArticlePipeline
       # 採点 → 80点未満なら指摘箇所だけを直す（最大 max_rewrites 回）。一番点数の高い版を採用する
       threshold = strict_min_score
       tag_words = keyword_tag_words(column, related)
+      vocab = keyword_vocab(column, brief, genre, tag_words)
       best = nil
       rewrites = 0
       loop do
         body = finalize_body(raw, research, type, lang, brief)
-        evaluation = strict_evaluate(column, body, brief, insights)
-        evaluation = apply_mechanical_checks(evaluation, body, tag_words)
+        evaluation = strict_evaluate(column, body, brief, insights, research[:facts])
+        evaluation = apply_mechanical_checks(evaluation, body, tag_words, vocab: vocab)
         score = evaluation&.dig(:overall_score).to_f
         Rails.logger.info("[SeoArticlePipeline] score=#{score} rewrite=#{rewrites} strict=#{strict} column_id=#{column.id}")
         best = { body: body, raw: raw, evaluation: evaluation, score: score } if best.nil? || score > best[:score]
@@ -182,7 +183,7 @@ class SeoArticlePipeline
         if score >= threshold
           # 80点以上でも、事実の誤り・出典の付け間違いが指摘されたら、その箇所だけを1回直す
           best = { body: body, raw: raw, evaluation: evaluation, score: score }
-          fixed = fix_factual_issues(column, raw, evaluation, research, insights, brief, type, lang, tag_words, threshold)
+          fixed = fix_factual_issues(column, raw, evaluation, research, insights, brief, type, lang, tag_words, threshold, vocab)
           best = fixed if fixed
           break
         end
@@ -219,7 +220,7 @@ class SeoArticlePipeline
     end
 
     # 合格点の版に残った事実の誤りだけを直し、直した版も合格点なら直した版を採る（点のぶれより、誤りが無いことを優先する）
-    def fix_factual_issues(column, raw, evaluation, research, insights, brief, type, lang, tag_words, threshold)
+    def fix_factual_issues(column, raw, evaluation, research, insights, brief, type, lang, tag_words, threshold, vocab = [])
       facts = Array(evaluation.dig(:metrics, :factual_issues))
       return nil if facts.empty?
 
@@ -228,7 +229,7 @@ class SeoArticlePipeline
       return nil if patched.nil?
 
       body = finalize_body(patched, research, type, lang, brief)
-      checked = apply_mechanical_checks(strict_evaluate(column, body, brief, insights), body, tag_words)
+      checked = apply_mechanical_checks(strict_evaluate(column, body, brief, insights, research[:facts]), body, tag_words, vocab: vocab)
       score = checked&.dig(:overall_score).to_f
       Rails.logger.info("[SeoArticlePipeline] factual_fix score=#{score} fixed=#{facts.size} column_id=#{column.id}")
       return nil if checked.nil? || score < threshold
@@ -240,6 +241,55 @@ class SeoArticlePipeline
 
     def item_count(text)
       text.to_s.lines.count { |l| l.match?(/\A\s*(?:[-*+]\s|\d+\.\s|\|)/) }
+    end
+
+    # 本文末尾の参考資料の番号ごとに、その資料から集めた事実を並べる（出典の付け間違いの確認用）
+    def citation_sources(body, facts)
+      return "" if facts.blank?
+
+      refs = body.to_s[/\n## (?:参考資料|References)\n(.*)\z/m, 1].to_s
+      refs.scan(/^(\d+)\. \[[^\]]*\]\(([^)\s]+)\)/).map do |num, url|
+        texts = facts.select { |f| citation_key(f[:source_url]) == citation_key(url) }.map { |f| f[:fact].to_s }
+        next if texts.empty?
+
+        "［#{num}］#{texts.join(" ／ ")}"
+      end.compact.join("\n")
+    end
+
+    # キーワードの羅列を見分けるための語（狙う語句・記事構成の語句・ジャンルの語句・キーワード欄の語）
+    def keyword_vocab(column, brief, genre, tag_words)
+      sources = [target_keyword_for(column), column.keyword, brief["keyword"], *Array(brief["related_keywords"]),
+                 *Array(genre.dig(:genre_data, :keywords)), *Array(tag_words)]
+      sources.flat_map { |k| k.to_s.split(/[[:space:]、,，]+/) }.map(&:strip).reject(&:blank?).uniq
+    rescue StandardError
+      Array(tag_words)
+    end
+
+    # 修正の過程で同じ段落が2回入ることがあるため、ほかの段落にまるごと含まれている段落を消す（見出し・表・短い行は対象外）
+    def dedupe_paragraphs(text)
+      blocks = text.split(/\n{2,}/)
+      plain = blocks.map(&:strip)
+      blocks.each_with_index.reject do |block, i|
+        key = plain[i]
+        next false if key.length < 40 || key.start_with?("#", "|", "- [", "```")
+
+        plain.each_with_index.any? { |other, j| j != i && other.include?(key) && (other.length > key.length || j < i) }
+      end.map(&:first).join("\n\n")
+    end
+
+    # 執筆時に本文へ書かれた参考資料の一覧は消す（参考資料は出典IDから作り直す）
+    def strip_written_references(text)
+      text.sub(/\n(?:\*\*(?:参考資料|References)\*\*|\#{2,3} (?:参考資料|References))[ \t]*\n.*\z/m, "")
+    end
+
+    # 中身が無くなった見出し（修正でよくある質問を全部削った場合など）を消す
+    def remove_empty_sections(text)
+      text.gsub(/^(\#{2,3}) [^\n]+\n+(?=\#{2,3} |\z)/) do |m|
+        level = Regexp.last_match(1)
+        nxt = Regexp.last_match.post_match
+        # H3 の直前の H2 は、配下に H3 があれば中身がある
+        level == "##" && nxt.start_with?("### ") ? m : ""
+      end
     end
 
     def ensure_not_cancelled!(column)
@@ -372,21 +422,26 @@ class SeoArticlePipeline
 
     # 「AI記事生成 失敗 AI記事 上位表示されない」のように、短い語句を空白で4つ以上並べただけの文字列（「」の中や1行まるごと）。
     # 文書名のような文（ひらがなの助詞を含む語が多いもの）は除く
-    def keyword_lists(body)
-      plain = body.to_s.gsub(/\[([^\]]*)\]\([^)]*\)/, "\\1")
+    # vocab（狙う語句・ジャンルの語句などの語）を2つ以上含むものだけを対象にする（文書名などを誤って拾わないため）
+    def keyword_lists(body, vocab = [])
+      words = Array(vocab).map { |w| w.to_s.unicode_normalize(:nfkc).downcase }.reject { |w| w.length < 2 }.uniq
+      return [] if words.empty?
+
+      plain = body.to_s.sub(/\n## (?:参考資料|References)\n.*\z/m, "").gsub(/\[([^\]]*)\]\([^)]*\)/, "\\1")
       token = '[^\\s「」『』"、。！？!?.,，:：|#*\\->/（）()［］\\[\\]]{1,15}'
       plain.scan(/(?:^|「|『|")(#{token}(?:[ 　]#{token}){3,})(?=」|』|"|$)/).flatten
            .reject { |s| s.ascii_only? }
-           .select { |s| words = s.split(/[ 　]/); words.count { |w| !w.match?(/\p{Hiragana}/) } >= (words.size * 0.75) }
+           .select { |s| parts = s.split(/[ 　]/); parts.count { |w| !w.match?(/\p{Hiragana}/) } >= (parts.size * 0.75) }
+           .select { |s| s.split(/[ 　]/).count { |w| words.include?(w.unicode_normalize(:nfkc).downcase) } >= 2 }
            .uniq.first(5)
     end
 
     # 文章として成立しない語句の連結や目次の重複は、採点に関係なく大きく減点し、書き直しで直させる
-    def apply_mechanical_checks(evaluation, body, tag_words)
+    def apply_mechanical_checks(evaluation, body, tag_words, vocab: [])
       return evaluation if evaluation.nil?
 
       issues = []
-      lists = keyword_lists(body)
+      lists = keyword_lists(body, vocab)
       issues << "検索語句を並べただけの文字列が本文にある（#{lists.join(" / ")}）。文字列ごと削除し、必要なら文章で説明する" if lists.any?
       run_ons = keyword_run_ons(body, tag_words)
       issues << "キーワードが文章にならない形で連結されている箇所がある（#{run_ons.join(" / ")}）。自然な文に直すか削除する" if run_ons.any?
@@ -639,15 +694,16 @@ class SeoArticlePipeline
         - 上位記事の実際の構成で、複数の記事が扱っている論点は必ず扱う。どの上位記事にも無い論点を最低1つ入れ、gaps に書く
         - 自社だけが持つ情報は、関係するH2に insights としてIDで割り当てる（関係が無ければ使わない）。2件以上あり記事テーマに関係する場合は、少なくとも2つのH2に割り当てる
         - 業界構造や一般論の解説だけのH2は作らない
-        - 自社だけが持つ情報が3件以上あり記事テーマに関係する場合は、それを主役にしたH2を1つ設ける（例:「実際に記事を見直して分かったこと」）。見出しに会社名は入れない
+        - 自社だけが持つ情報が3件以上あり記事テーマに関係する場合は、それを主役にしたH2を1つ設ける（例:「実際に記事を見直して分かったこと」）。見出しに会社名は入れない。このH2は実績の一覧表にせず、H3ごとに別々の情報を1つ以上 insights に割り当て、その数値・事実と、そこから読者が取るべき判断（読者への提案として。運営者が実施したことにはしない）をセットで書く。他のH2に割り当てた情報はここで繰り返さない（どの情報も、どこか1つのH2では必ず使う）
         - 各H2の example に、本文に入れる具体物を1つ決める（記入例・言い換え前後の文例・判断表・確認項目・手順など）。実在の事例として書けないものは「例」として示す
         - 各H2に使う事実のIDを facts に入れる（無ければ空配列）。その見出しの答えを直接支える事実だけを入れ、関係の薄い事実を埋め合わせで入れない。同じ事実を複数のH2に割り当てない
         - 各H2のH3は0〜3個。H3が無くても答えられる見出しには付けない
+        - format が table のH2では、表の各行をH3で説明し直さない。H3を付けるなら、表に無い判断・手順・注意点に限る
         - 検索意図が費用・相場・期間など数値を求める場合、数値の事実を使う見出しを最初のH2にする
         - 見出しは日本語で書き、不要な英単語を混ぜない
         - format は text / table / checklist / steps のどれか。比較は table、確認項目は checklist、手順は steps
         - target_length は#{range.min}〜#{range.max}#{unit}の範囲で、上位記事の文字数も参考に、検索意図に答えるのに必要な最小限の長さにする
-        - faq は本文で扱わない細かい疑問を2〜4個
+        - faq は本文で扱わない細かい疑問を2〜3個。outline の answers・h3 と同じ疑問、本文の結論を聞き直すだけの質問は入れない
         - description は全角80〜120字。メインキーワードを自然な日本語にして前半に入れ、記事で分かることを具体的に書く
         - slug は英小文字のケバブケースで4語以上
         - JSON以外は出力しない
@@ -746,6 +802,7 @@ class SeoArticlePipeline
         - #{language_rule}
         - 全体で約#{target}#{unit}、上限#{max}#{unit}。同じ内容の言い換え、一般論、前置きで字数を埋めない
         - 冒頭（見出しなし）は#{lang == :en ? "60〜90 words" : "200〜300字"}。最初の2文で結論を言い、続けてこの記事で分かることを1文で示す
+        - タイトルが問い（「〜とは？」「〜すべき？」など）の場合は、冒頭の最初の文でその問いに直接答える（「〜とは」なら定義を書く）
         - 各H2の最初の1〜2文で、その見出しの答えを言い切る。その後に理由・具体例・手順・判断基準を書く
         - 1段落は3文まで。1文は#{lang == :en ? "25 words" : "60字"}程度まで。専門用語は初出で短く説明する
         - 見出しは構成の「## 」「### 」を1行に1つずつ、そのまま使う。複数の見出しを1行にまとめない。構成にない見出しを足さない。「# 」（H1）や目次は書かない
@@ -759,11 +816,14 @@ class SeoArticlePipeline
         - 検索意図が費用・相場・期間・件数など数値を求めている場合は、使える事実の数値を省かず、結論と該当の見出しに必ず入れる
         - H3を置いた場合、各H3の本文は3文以上にし、1〜2文だけの薄いH3を作らない
         - 同じ事実・同じ説明・同じ手順を2回以上書かない。前の見出しで説明した内容は「前述の〜」と短く触れるだけにする
+        - 表で示した項目を、直後の見出しや段落で1項目ずつ説明し直さない。表を使うなら表で完結させ、見出しでは表に無い判断や手順を書く
+        - 構成で割り当てた自社だけが持つ情報は、割り当てた見出しで必ず数値ごと書く。同じ実績（統合した本数、転送した件数など）を別の見出しで2回目に書かない
         - 自社だけが持つ情報は「当メディアでは」「実際の運用では」のように書き、会社名は出さない。内容を誇張・変更しない。IDは付けない
         - 各見出しには構成の「入れる具体物」を必ず入れる。説明だけで終わる見出しを作らない。例文や記入例は「例：」と示し、実在の事例のように書かない
         - 読者が記事を読んだ後に何から始めればよいかが分かるよう、最初の一歩を具体的に書く
         - 体験談、架空の事例、架空の調査、架空の専門家コメントを作らない（自社だけが持つ情報に書かれたものは使ってよい）
         - 自社だけが持つ情報を使う箇所では、数値・手順・結果をそのまま具体的に書き、一般論で薄めない
+        - 自社だけが持つ情報の後に続ける判断や対策は「〜するとよい」「〜を確認します」のように読者への提案として書く。「この結果を受けて〜しています」のように、運営者が実施したことにしない（自社だけが持つ情報に書かれていない限り）
         - 自社だけが持つ情報に書かれていない結果・効果・評価（「高評価を得た」「順位が上がった」「80点を超えた」など）を作らない。改善前後の表を作る場合も、書かれていない項目は行にしない
         - 公式の立場（推奨・許可・禁止・要件）を述べる文は、使える事実にあるものだけを書く。使える事実に無ければ、その点には触れない（よくある質問でも同じ）
         - 年の古い公式発表を使うときは「2023年の公式ブログでは」のように時点を示し、現在も同じ仕組みが続いているかのように書かない
@@ -779,7 +839,7 @@ class SeoArticlePipeline
         - 検索語句・キーワードを並べた文字列（例のような形も含む）は、「悪い例」「NG例」としても本文に書かない。キーワードの詰め込みについて説明するときは、文字列を示さずに文章で説明する
         - 会社名・サービス名・問い合わせ先・料金プランなどの宣伝を書かない（宣伝は別の枠で表示される）
         - 「〜が重要です」「〜しましょう」を連発しない。「いかがでしたか」「この記事では」「本記事では」「今回は」は使わない
-        - 構成の後に「## よくある質問」（各質問は「### 質問文」、回答は2〜3文）を書く
+        - 構成の後に「## よくある質問」（各質問は「### 質問文」、回答は2〜3文）を書く。質問は本文で扱っていない疑問だけにし、2〜3問にする。本文の内容を言い換えただけの質問は書かない
         - 最後に「## まとめ」を#{lang == :en ? "80 words" : "200字"}以内で書く。要点を3つまでの箇条書きにしてよい
         - 本文のみを出力する（前置き・説明・コードブロック禁止）
       PROMPT
@@ -791,24 +851,28 @@ class SeoArticlePipeline
     # 厳格な採点（記事全文を読み、専門メディアの編集長が公開可否を判断する水準）。
     # 旧来の EvaluateColumnQualityJob の評価軸は使わない
     # 採点は1回ごとのぶれが大きい（同じ記事で±10点）ため、2回採点して平均する
-    def strict_evaluate(column, body, brief, insights = [])
-      threads = 2.times.map { Thread.new { strict_evaluate_once(column, body, brief, insights) } }
-      claims_thread = Thread.new { unsupported_first_hand_claims(body, insights) }
+    def strict_evaluate(column, body, brief, insights = [], facts = [])
+      sources = citation_sources(body, facts)
+      threads = 2.times.map { Thread.new { strict_evaluate_once(column, body, brief, insights, sources) } }
+      claims_thread = Thread.new { unsupported_first_hand_claims(body, insights, facts) }
       results = threads.map(&:value).compact
+      results = [strict_evaluate_once(column, body, brief, insights, sources)].compact if results.empty?
       claims = claims_thread.value || []
       return nil if results.empty?
 
       merged = results.size == 1 ? results.first : average_evaluations(results)
       return merged if claims.empty?
 
-      # 作り話の疑いは件数と重さに応じて減点し、直す箇所に加える
-      # （重い: 一次情報に無い数値・結果・評価 → 一次情報-2・正確性-1 / 軽い: 一次情報を膨らませた言い方 → 一次情報-1）
+      # 作り話・出典の付け間違いは件数と重さに応じて減点し、直す箇所に加える
+      # （作り話 重い: 一次情報-2・正確性-1 / 軽い: 一次情報-1 ／ 出典の付け間違い: 正確性-2）
       axes = merged[:metrics][:axes]
-      heavy = claims.count { |c| c[:severity] == "high" }
-      light = claims.size - heavy
+      first_hand = claims.reject { |c| c[:kind] == "citation" }
+      citations = claims.count { |c| c[:kind] == "citation" }
+      heavy = first_hand.count { |c| c[:severity] == "high" }
+      light = first_hand.size - heavy
       orig_cut = [heavy * 2 + light, 10].min
-      use_cut = [heavy, 5].min
-      axes["originality"] = { score: [axes["originality"][:score].to_i - orig_cut, 0].max, note: claims.first[:text] } if axes["originality"]
+      use_cut = [heavy + citations * 2, 8].min
+      axes["originality"] = { score: [axes["originality"][:score].to_i - orig_cut, 0].max, note: first_hand.first[:text] } if axes["originality"] && first_hand.any?
       axes["usefulness"] = { score: [axes["usefulness"][:score].to_i - use_cut, 0].max, note: axes["usefulness"][:note] } if axes["usefulness"] && use_cut.positive?
       merged[:overall_score] = axes.values.sum { |a| a[:score].to_i }.to_f
       merged[:metrics][:issues] = claims.map { |c| c[:text] } + Array(merged[:metrics][:issues])
@@ -836,10 +900,14 @@ class SeoArticlePipeline
     end
 
     # 運営者自身の結果として書かれた文が、登録された一次情報に本当にあるかを1文ずつ確かめる（作り話の検出）
-    def unsupported_first_hand_claims(body, insights)
-      return [] if insights.blank?
+    def unsupported_first_hand_claims(body, insights, facts = [])
+      sources = citation_sources(body, facts)
+      return [] if insights.blank? && sources.empty?
 
       prompt = <<~PROMPT
+        記事について、次の2つを確認してください。
+
+        【確認1：作り話】
         記事の中から、運営者（当メディア・自社・実際の運用）自身の取り組み・結果・数値・評価として書かれた文や表の行をすべて抜き出し、
         それぞれが【一次情報】に書かれている内容と一致するかを判定してください。
         一次情報に無い内容が含まれていれば unsupported に入れ、severity を付けてください。
@@ -848,14 +916,24 @@ class SeoArticlePipeline
         対象は「当メディアでは」「自社で」「実際に」「〜しました」のように、運営者が過去に行ったこと・得た結果として書かれた文だけです。
         「〜します」「〜を確認します」のような一般的な手順の説明や提案、一般論、「例：」と明示された文例は対象外です。
 
+        kind は "first_hand" にしてください。
+
+        【確認2：出典の付け間違い】
+        ［1］のような出典番号が付いた文ごとに、その番号の【出典の内容】に、文の主張が書かれているかを確認してください。
+        書かれていない（別の資料の内容・資料にない断定・資料と意味が逆）場合は unsupported に入れ、kind を "citation"、severity を "high" にしてください。
+        言い換えや要約は、意味が同じなら問題ありません。文の中心となる主張が出典に書かれていれば、前置きや一般的な説明が付いていても問題にしません。
+
         【一次情報】
-        #{insights_block(insights)}
+        #{insights.present? ? insights_block(insights) : "（なし）"}
+
+        【出典の内容（番号ごと）】
+        #{sources.presence || "（なし）"}
 
         【記事】
-        #{body.to_s.truncate(24_000)}
+        #{body.to_s.sub(/\n## (参考資料|References)\n.*\z/m, "").truncate(24_000)}
 
         【出力（JSONのみ）】
-        { "unsupported": [ { "quote": "記事の該当箇所（短く）", "reason": "一次情報と違う点", "severity": "high または low" } ] }
+        { "unsupported": [ { "kind": "first_hand または citation", "quote": "記事の該当箇所（短く）", "reason": "一次情報・出典と違う点", "severity": "high または low" } ] }
       PROMPT
       payload = { model: eval_model, messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" } }
       if reasoning_model?(eval_model)
@@ -869,26 +947,64 @@ class SeoArticlePipeline
       Array(data.is_a?(Hash) ? data["unsupported"] : []).filter_map do |u|
         next unless u.is_a?(Hash) && u["quote"].present?
 
-        { severity: u["severity"].to_s.strip == "high" ? "high" : "low",
-          text: "作り話の疑い: 「#{u["quote"].to_s.truncate(80)}」（#{u["reason"]}）。一次情報どおりに直すか削除する" }
-      end.first(6)
+        if u["kind"].to_s.strip == "citation"
+          { kind: "citation", severity: "high",
+            text: "出典の付け間違い: 「#{u["quote"].to_s.truncate(80)}」（#{u["reason"]}）。出典に書かれている内容に直すか、正しい出典の事実に付け替えるか、文を削る" }
+        else
+          { kind: "first_hand", severity: u["severity"].to_s.strip == "high" ? "high" : "low",
+            text: "作り話の疑い: 「#{u["quote"].to_s.truncate(80)}」（#{u["reason"]}）。一次情報どおりに直すか削除する" }
+        end
+      end.first(8)
     rescue StandardError => e
       Rails.logger.warn("[SeoArticlePipeline] claim check failed: #{e.class}: #{e.message}")
       []
     end
 
-    def strict_evaluate_once(column, body, brief, insights = [])
+    # 採点は、見つかった問題の種類と数から計算する（各軸18点から引く。全体の印象で点を付けるとぶれが大きいため）
+    PROBLEM_TYPES = {
+      "factual" => { axis: "usefulness", cut: 3, max: 4, label: "事実・出典の問題" },
+      "fabrication" => { axis: "originality", cut: 3, max: 3, label: "作り話" },
+      "keyword_list" => { axis: "seo", cut: 4, max: 2, label: "キーワードの羅列・不自然な語句" },
+      "keyword_missing" => { axis: "seo", cut: 2, max: 2, label: "狙う語句・タイトルの語が使われていない" },
+      "intent" => { axis: "structure", cut: 3, max: 2, label: "タイトルの問いに答えていない" },
+      "off_topic" => { axis: "structure", cut: 2, max: 3, label: "テーマと関係の薄い内容" },
+      "faq_repeat" => { axis: "structure", cut: 1, max: 3, label: "本文の繰り返しのよくある質問" },
+      "repetition" => { axis: "readability", cut: 2, max: 3, label: "同じ内容の繰り返し" },
+      "garbled" => { axis: "readability", cut: 2, max: 3, label: "見出しと中身が合わない・意味の通らない文" },
+      "abstract" => { axis: "usefulness", cut: 1, max: 3, label: "抽象的で何をすればよいか分からない" },
+      "first_hand_unlinked" => { axis: "originality", cut: 2, max: 2, label: "一次情報が本文の判断に結び付いていない" },
+      "first_hand_missing" => { axis: "originality", cut: 5, max: 1, label: "一次情報がほとんど使われていない" },
+      "generic" => { axis: "originality", cut: 3, max: 1, label: "独自の判断基準・視点がない" }
+    }.freeze
+    AXIS_BASE = 18
+
+    def score_from_problems(problems)
+      counts = Hash.new(0)
+      axes = %w[structure seo readability usefulness originality].index_with { { score: AXIS_BASE, note: "" } }
+      problems.each do |pr|
+        type = PROBLEM_TYPES[pr["type"].to_s]
+        next if counts[pr["type"]] >= type[:max]
+
+        counts[pr["type"]] += 1
+        axis = axes[type[:axis]]
+        axis[:score] = [axis[:score] - type[:cut], 5].max
+        axis[:note] = "#{type[:label]}: 「#{pr["quote"].to_s.truncate(60)}」" if axis[:note].blank?
+      end
+      axes
+    end
+
+    def strict_evaluate_once(column, body, brief, insights = [], sources = "")
       payload = {
         model: eval_model,
         messages: [
           { role: "system", content: "あなたは専門メディアの編集長です。公開してよい品質かを厳しく判定し、指定のJSONだけを返します。" },
-          { role: "user", content: strict_evaluation_prompt(column, body, brief, insights) }
+          { role: "user", content: strict_evaluation_prompt(column, body, brief, insights, sources) }
         ],
         response_format: { type: "json_object" }
       }
       if reasoning_model?(eval_model)
         payload[:reasoning_effort] = "medium"
-        payload[:max_completion_tokens] = 8_000
+        payload[:max_completion_tokens] = 24_000 # 考える段階で上限に達すると結果が空になり、採点できなくなるため
       else
         payload[:temperature] = 0.2
         payload[:max_tokens] = 3_000
@@ -896,22 +1012,23 @@ class SeoArticlePipeline
 
       res = post_json(CHAT_URL, payload, read_timeout: 300)
       data = parse_json_object(res&.dig("choices", 0, "message", "content"))
-      return nil unless data.is_a?(Hash)
-
-      axes = %w[structure seo readability usefulness originality].index_with do |key|
-        axis = data.dig("axes", key) || {}
-        { score: axis["score"].to_i.clamp(0, 20), note: axis["note"].to_s.strip }
+      unless data.is_a?(Hash)
+        Rails.logger.warn("[SeoArticlePipeline] strict evaluation empty finish=#{res&.dig("choices", 0, "finish_reason")}")
+        return nil
       end
-      overall = axes.values.sum { |a| a[:score] }.to_f
-      return nil unless overall.positive?
+
+      problems = Array(data["problems"]).select { |pr| pr.is_a?(Hash) && PROBLEM_TYPES.key?(pr["type"].to_s) }
+      axes = score_from_problems(problems)
+      text_of = ->(pr) { "「#{pr["quote"].to_s.truncate(80)}」#{pr["fix"].present? ? "→ #{pr["fix"]}" : ""}" }
 
       {
-        overall_score: overall,
+        overall_score: axes.values.sum { |a| a[:score] }.to_f,
         metrics: {
           axes: axes,
           feedback: data["feedback"].to_s.strip,
-          issues: Array(data["issues"]).map(&:to_s).reject(&:blank?).first(10),
-          factual_issues: Array(data["factual_issues"]).map(&:to_s).reject(&:blank?).first(6),
+          issues: problems.map { |pr| "#{PROBLEM_TYPES[pr["type"].to_s][:label]}: #{text_of.call(pr)}" }.first(12),
+          factual_issues: problems.select { |pr| %w[factual fabrication].include?(pr["type"].to_s) }
+                                  .map { |pr| "#{PROBLEM_TYPES[pr["type"].to_s][:label]}: #{text_of.call(pr)}" }.first(6),
           evaluator: eval_model
         }
       }
@@ -920,35 +1037,32 @@ class SeoArticlePipeline
       nil
     end
 
-    def strict_evaluation_prompt(column, body, brief, insights)
+    def strict_evaluation_prompt(column, body, brief, insights, sources = "")
       <<~PROMPT
-        次の記事を、専門メディアの編集長として採点してください。各軸0〜20点の整数、合計100点です。
+        次の記事を、専門メディアの編集長として点検し、公開前に直すべき問題をすべて挙げてください。点数は付けなくてよい（問題の種類と数から計算します）。
+        言い回しの好みや、書き足すとさらに良くなる点は問題にしない。同じ問題を別の言い方で2回挙げない。
 
-        【点数の目安】
-        - 85点以上: 出典どおりで誤りがなく、運営者の一次情報が具体的に入り、読者がすぐ行動できる
-        - 80点前後: 小さな言い過ぎや重複が1〜2か所あるが、そのまま公開できる
-        - 65〜75点: 構成は整っているが、一般論が中心、または出典にない断定が複数ある
-        - 60点以下: 事実と違う記述、作り話、文章として成立しない箇所、テーマと関係ない内容が目立つ
-
-        【減点するのは次の問題だけ（言い回しの好みや、書き足すとさらに良くなる点では減点しない）】
-        - 事実と違う記述、出典にない断定（ペナルティ・義務・必須など）、推奨を必須のように書く言い過ぎ
-        - 作り話（運営者の一次情報に無い結果・実績・事例）
-        - キーワードを並べただけの文字列、不自然なリンクの語句
-        - 記事テーマと関係の薄い段落・よくある質問
-        - 同じ内容の繰り返し、目次や見出しの重複
-        - 運営者の一次情報が本文に使われていない、または一次情報と違う数値・言い換え
-        - 「〜が重要です」のような抽象的な結びが多く、読者が何をすればよいか分からない
-
-        【評価軸】
-        - structure（構成・検索意図）: 検索した人の疑問に答える順か、結論が先か
-        - seo（キーワードの使い方）: メインキーワードが自然な日本語で入っているか
-        - readability（読みやすさ）: 繰り返しや単調さがないか
-        - usefulness（正確性・具体性）: 上の誤り・言い過ぎがないか、手順や判断基準が具体的か
-        - originality（一次情報・独自性）: 運営者の一次情報が具体的に使われているか、上位記事に無い視点があるか
+        【問題の種類（type）】
+        - factual: 事実と違う記述、出典にない断定、推奨を必須・義務のように書く言い過ぎ、出典番号の付け間違い
+        - fabrication: 運営者の一次情報に無い結果・実績・事例
+        - keyword_list: 検索語句を並べただけの文字列、語句をつないだ不自然な表現
+        - keyword_missing: メインキーワードやタイトルの中心の語が、冒頭・見出し・本文に自然な形で入っていない
+        - intent: タイトルの問い（〜とは？など）に冒頭で答えていない、検索意図と記事の内容がずれている
+        - off_topic: 記事テーマと関係の薄い段落・見出し
+        - faq_repeat: 本文の内容を言い換えただけの「よくある質問」（1問ずつ挙げる）
+        - repetition: 同じ内容の繰り返し（表と直後の見出しで同じ項目を説明し直す、同じ実績を2か所で書くなど。1か所ずつ挙げる）
+        - garbled: 見出しと中身が合っていない段落、意味の通らない文
+        - abstract: 「〜が重要です」のような抽象的な文で、読者が何をすればよいか分からない箇所
+        - first_hand_unlinked: 運営者の一次情報が1か所に並べられただけで、本文の判断や手順に結び付いていない
+        - first_hand_missing: 運営者の一次情報がほとんど使われていない
+        - generic: 記事全体が一般論で、独自の判断基準・視点・具体例がない
 
         【記事情報】
         タイトル: #{column.title}
         メインキーワード: #{target_keyword_for(column) || brief["keyword"]}
+
+        【出典の内容（本文の［1］などの番号ごと。ここに書かれている内容は確認済みの事実として扱い、「出典にない断定」として減点しない）】
+        #{sources.presence || "（なし）"}
 
         【運営者の一次情報（本文に出てくる場合は事実として扱う。作り話ではない）】
         #{insights_block(insights)}
@@ -958,15 +1072,7 @@ class SeoArticlePipeline
 
         【出力（JSONのみ）】
         {
-          "axes": {
-            "structure":   { "score": 0, "note": "根拠1文" },
-            "seo":         { "score": 0, "note": "根拠1文" },
-            "readability": { "score": 0, "note": "根拠1文" },
-            "usefulness":  { "score": 0, "note": "根拠1文" },
-            "originality": { "score": 0, "note": "根拠1文" }
-          },
-          "issues": ["減点した具体的な箇所（本文を短く引用し、どう直すか）"],
-          "factual_issues": ["issues のうち、事実の誤り・出典番号の付け間違い・出典にない断定・作り話に当たるものだけ（無ければ空）"],
+          "problems": [ { "type": "上の種類のどれか", "quote": "本文の該当箇所（短く引用）", "fix": "どう直すか（1文）" } ],
           "feedback": "2〜3文の総評"
         }
       PROMPT
@@ -1000,6 +1106,7 @@ class SeoArticlePipeline
         - 抽象的な文は、具体的な手順・条件・例に置き換える。例の中に実績のような数値は入れない
         - [F1] などの出典IDは消さない。一次情報のID（I1 など）は本文に書かない。表やリストの形は保つ
         - 直す段落は12個まで。直す必要のない段落は出力しない
+        - 新しい見出しや、新しいよくある質問を作らない。直す段落の中だけで直す
         #{factual_only ? "- 今回は事実の誤り・出典の付け間違いの修正だけを行う。指摘された文だけを書き換え、同じ段落のほかの文、箇条書きの項目、表の行はそのまま残す。段落を削らない（after を空にしない）" : ""}
 
         【出力（JSONのみ）】
@@ -1124,6 +1231,7 @@ class SeoArticlePipeline
     # ==========================================================
     def finalize_body(body, research, type, lang, brief = {})
       text = GptArticleGenerator.sanitize_markdown_table(body.dup)
+      text = strip_written_references(text)
       text = apply_citations(text, research[:facts], lang)
       text = text.gsub(/[（(]\s*F\d+(?:\s*[,、]\s*F\d+)*\s*[）)]/, "") # 見出し等に残ったID
       text = text.gsub(/[ \t　]*[\[［]I\d+(?:\s*[,、]\s*I\d+)*[\]］]/, "") # 一次情報のID（[I2] など）は読者に見せない
@@ -1136,9 +1244,19 @@ class SeoArticlePipeline
         keywords = [brief["keyword"], *Array(brief["related_keywords"])]
         text = text.gsub(/^(\#{2,3} )(.+)$/) { "#{Regexp.last_match(1)}#{naturalize_query(Regexp.last_match(2), keywords)}" }
       end
+      text = dedupe_paragraphs(text)
+      text = remove_empty_sections(text)
       text = insert_toc(text) if type == "pillar"
       text = text.gsub(/\s+id=(['"])[^'"]*\1/i, "").gsub(/\n{3,}/, "\n\n").strip
       "#{text}\n\n{::options auto_ids=\"false\" /}"
+    end
+
+    # 同じ資料をURLの付け足し（?app=1 など）だけ違う形で2回載せないよう、ホスト名とパスでまとめる
+    def citation_key(url)
+      uri = URI.parse(url.to_s.strip)
+      "#{uri.host.to_s.downcase.sub(/\Awww\./, "")}#{uri.path.to_s.sub(%r{/+\z}, "")}"
+    rescue URI::InvalidURIError
+      url.to_s
     end
 
     def apply_citations(text, facts, lang)
@@ -1151,7 +1269,7 @@ class SeoArticlePipeline
           fact = by_id[id]
           next unless fact
 
-          key = fact[:source_url]
+          key = citation_key(fact[:source_url])
           order << key unless order.include?(key)
           order.index(key) + 1
         end
@@ -1162,8 +1280,9 @@ class SeoArticlePipeline
       return replaced if order.empty?
 
       heading = lang == :en ? "References" : "参考資料"
-      refs = order.each_with_index.map do |url, i|
-        fact = facts.find { |f| f[:source_url] == url }
+      refs = order.each_with_index.map do |key, i|
+        fact = facts.find { |f| citation_key(f[:source_url]) == key }
+        url = fact[:source_url]
         title = fact[:source_title].to_s.gsub(/[\[\]]/, "")
         "#{i + 1}. [#{title}](#{url})"
       end
