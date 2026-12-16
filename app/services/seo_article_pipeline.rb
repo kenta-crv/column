@@ -215,8 +215,10 @@ class SeoArticlePipeline
       raise GenerationCancelledError, "記事生成がユーザー操作で停止されました"
     end
 
+    # 企業ユーザーの記事は従来どおり（キーワード欄 → 調査）。狙う語句の自動選定は運営者自身のサイトの記事だけ
     def assign_target_keyword(column)
       return unless column.has_attribute?(:target_keyword)
+      return unless column.try(:client_id).nil?
 
       choice = ColumnKeywordSelector.choose(column)
       attrs = { target_keyword: choice&.dig(:keyword), target_keyword_source: choice&.dig(:source) }
@@ -228,6 +230,7 @@ class SeoArticlePipeline
     # 狙う語句が決まらなかった記事は、調査で決めた語句を使う
     def assign_research_keyword(column, keyword)
       return unless column.respond_to?(:has_attribute?) && column.has_attribute?(:target_keyword)
+      return unless column.try(:client_id).nil?
       return if column.target_keyword.present? || keyword.blank?
 
       attrs = { target_keyword: keyword.to_s.strip.truncate(60), target_keyword_source: "research" }
@@ -238,7 +241,8 @@ class SeoArticlePipeline
 
     # 記事で狙う検索語句（決めた語句 → キーワード欄の先頭語句）
     def target_keyword_for(column)
-      column.try(:target_keyword).presence || primary_keyword(column.keyword)
+      own = column.try(:client_id).nil?
+      (own ? column.try(:target_keyword).presence : nil) || primary_keyword(column.keyword)
     end
 
     def last_error

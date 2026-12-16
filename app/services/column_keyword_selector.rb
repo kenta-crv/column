@@ -12,6 +12,8 @@ module ColumnKeywordSelector
 
   # 決めた語句を保存して返す（{ keyword:, source: } / 決められなければ nil）
   def assign!(column)
+    return nil unless own_site?(column)
+
     choice = choose(column)
     # ルールで決まらない記事は、前回の生成時に調査で決めた語句をそのまま使う
     return nil if choice.nil? && column.try(:target_keyword_source) == "research"
@@ -22,10 +24,18 @@ module ColumnKeywordSelector
   end
 
   def assign_all!(scope = Column.all)
-    scope.find_each.count { |column| assign!(column).present? }
+    scope.where(client_id: nil).find_each.count { |column| assign!(column).present? }
+  end
+
+  # Search Console連携とキーワード選定は運営者（管理者）自身のサイトの記事だけに使う。
+  # 企業ユーザー（client_id がある記事）の記事・設定には一切触れない
+  def own_site?(column)
+    column.try(:client_id).nil?
   end
 
   def choose(column)
+    return nil unless own_site?(column)
+
     targets = target_keywords(column)
     stats = query_stats(column)
 

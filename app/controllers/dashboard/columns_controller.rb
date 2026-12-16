@@ -60,7 +60,7 @@ class Dashboard::ColumnsController < ApplicationController
     # body 全文を読み込まない（一覧表示が明らかに重くなる主因）
     @columns = scope.with_list_attributes.page(params[:page]).per(@per_page)
     @columns = @columns.select("columns.target_keyword, columns.target_keyword_source") if Column.column_names.include?("target_keyword")
-    @keyword_stats = dashboard_keyword_stats(@columns, base_scope)
+    @keyword_stats = acting_as_admin? ? dashboard_keyword_stats(@columns, base_scope) : {}
 
     pillar_ids = @columns.select(&:pillar?).map(&:id)
     @child_counts = if pillar_ids.any?
