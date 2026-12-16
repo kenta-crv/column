@@ -21,7 +21,15 @@ class SearchConsoleImporter
       raise SearchConsoleClient::Error, message
     end
 
-    client = SearchConsoleClient.new(refresh_token: connection.refresh_token)
+    token = connection.refresh_token
+    if token.blank?
+      message = "保存した連携情報を読めませんでした（Webと実行環境で SECRET_KEY_BASE が違う可能性があります）。管理画面の「Search Console連携」で「Googleと連携」を押し直してください"
+      record_status(ok: false, error: message, sites: [])
+      raise SearchConsoleClient::Error, message
+    end
+    raise SearchConsoleClient::Error, "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET が読み込まれていません（.env を確認してください）" unless SearchConsoleClient.oauth_ready?
+
+    client = SearchConsoleClient.new(refresh_token: token)
     period_end = Date.current - DATA_DELAY_DAYS
     period_start = period_end - (DAYS - 1)
     results = client.sites.map { |site| import_site(client, site, period_start, period_end) }

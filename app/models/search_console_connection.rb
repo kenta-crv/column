@@ -22,8 +22,11 @@ class SearchConsoleConnection < ApplicationRecord
     self.refresh_token_ciphertext = self.class.encryptor.encrypt_and_sign(value.to_s)
   end
 
+  # Rails.application.key_generator は起動時の SECRET_KEY_BASE で固定されるため、
+  # rake で .env を後から読み込んだ場合にも同じ鍵になるよう、その時点の値から作る（作り方は key_generator と同じ）
   def self.encryptor
-    key = Rails.application.key_generator.generate_key("search_console_connection", ActiveSupport::MessageEncryptor.key_len)
+    generator = ActiveSupport::KeyGenerator.new(Rails.application.secret_key_base, iterations: 1000)
+    key = generator.generate_key("search_console_connection", ActiveSupport::MessageEncryptor.key_len)
     ActiveSupport::MessageEncryptor.new(key)
   end
 end

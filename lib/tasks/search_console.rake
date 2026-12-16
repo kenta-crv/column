@@ -4,6 +4,8 @@
 namespace :search_console do
   desc "Search Consoleの実績（全サイト、ページ×検索語句、直近90日）を取り込み、狙う検索語句を決め直す"
   task import: :environment do
+    # cron・手動実行でも、Web（systemd）と同じ .env の設定で動かす
+    EnvFile.load!
     count = SearchConsoleImporter.import!
     assigned = ColumnKeywordSelector.assign_all!(Column.where.not(status: "draft"))
     sites = Array(SearchConsoleImporter.status[:sites])
