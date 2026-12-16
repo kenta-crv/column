@@ -4,11 +4,11 @@ require "set"
 
 # 記事ごとに「狙う検索語句」を1つ決める。
 #   材料: ジャンル設定の「キーワード」欄（そのジャンルで狙う語句）と、Search Console の実績（その記事で実際に表示された語句）
-#   1. 記事の表示回数が多く、順位が5〜30位の語句のうち、狙う語句を含むもの
+#   1. その記事で一番表示されている検索語句（50位以内で、タイトルと関係する語句か、狙う語句を含む語句）
 #   2. 1が無ければ、狙う語句の中からタイトルに合うもの（2語以上の具体的な語句だけ。同じジャンルで他の記事が使っている語句は使わない）
 #   3. それも無ければ、キーワード欄の語句、無ければ調査の段階で決める
 module ColumnKeywordSelector
-  POSITION_RANGE = (5.0..30.0).freeze
+  POSITION_LIMIT = 50.0
 
   module_function
 
@@ -48,10 +48,11 @@ module ColumnKeywordSelector
     targets = target_keywords(column)
     stats = query_stats(column)
 
+    best = stats.select { |s| s[:position] <= POSITION_LIMIT && (title_related?(s[:query], column.title) || targets.any? { |t| contains?(s[:query], t) }) }
+                .max_by { |s| [s[:impressions], -s[:position]] }
+    return { keyword: best[:query], source: "search_console" } if best
+
     if targets.any?
-      best = stats.select { |s| POSITION_RANGE.cover?(s[:position]) && targets.any? { |t| contains?(s[:query], t) } }
-                  .max_by { |s| s[:impressions] }
-      return { keyword: best[:query], source: "search_console" } if best
 
       # 「防犯カメラ」のような1語の語句は大まかすぎて多くの記事に当てはまるため使わない
       title = normalize(column.title)
@@ -124,6 +125,15 @@ module ColumnKeywordSelector
 
     scope.where(genre: column.genre).where.not(id: column.id).where.not(published_at: nil).where.not(target_keyword: [nil, ""])
          .select { |c| normalize(c.target_keyword) == target }
+  end
+
+  # 検索語句の語の半分を超える数がタイトルに含まれる（例:「ai 記事 上位表示 されない」と「AI記事が上位表示されない原因と対策」）
+  def title_related?(query, title)
+    list = words(query)
+    return false if list.empty?
+
+    t = normalize(title)
+    list.count { |w| t.include?(w) } * 2 > list.size
   end
 
   def contains?(query, target)

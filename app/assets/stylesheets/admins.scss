@@ -4397,6 +4397,39 @@ body.admin-body.sidebar-open {
   margin: 8px 0 12px;
 }
 .search-console-actions form { margin: 0; }
+.search-console-actions .btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 14px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  text-decoration: none;
+  cursor: pointer;
+}
+.search-console-actions .btn-primary {
+  color: #ffffff;
+  background-color: #3b82f6;
+  border-color: #2563eb;
+}
+.search-console-actions .btn-primary:hover {
+  background-color: #2563eb;
+  border-color: #1d4ed8;
+}
+.search-console-actions .btn-secondary {
+  color: var(--text-muted, #64748b);
+  background-color: #ffffff;
+  border-color: var(--border-color, #e2e8f0);
+}
+.search-console-actions .btn-secondary:hover {
+  background-color: #f8fafc;
+}
 .search-console-warning {
   color: #b45309;
   font-weight: 600;

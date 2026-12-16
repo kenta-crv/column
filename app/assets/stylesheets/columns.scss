@@ -3380,3 +3380,21 @@ $theme-border: rgba(0, 0, 0, 0.08);
     }
   }
 }
+
+/* 記事本文のチェックリスト（「- [ ] 項目」を☐で表示） */
+.column-body li.task-list-item {
+  list-style: none;
+  position: relative;
+}
+.column-body ul li.task-list-item,
+.column-body ol li.task-list-item {
+  margin-left: -1.2em;
+}
+.column-body .task-list-box {
+  display: inline-block;
+  width: 1.3em;
+  margin-right: 0.3em;
+  color: #2563eb;
+  font-weight: 700;
+  font-style: normal;
+}

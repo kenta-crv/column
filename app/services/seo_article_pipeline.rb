@@ -177,7 +177,16 @@ class SeoArticlePipeline
         score = evaluation&.dig(:overall_score).to_f
         Rails.logger.info("[SeoArticlePipeline] score=#{score} rewrite=#{rewrites} strict=#{strict} column_id=#{column.id}")
         best = { body: body, raw: raw, evaluation: evaluation, score: score } if best.nil? || score > best[:score]
-        break if evaluation.nil? || score >= threshold || rewrites >= max_rewrites
+        break if evaluation.nil?
+
+        if score >= threshold
+          # 80点以上でも、事実の誤り・出典の付け間違いが指摘されたら、その箇所だけを1回直す
+          best = { body: body, raw: raw, evaluation: evaluation, score: score }
+          fixed = fix_factual_issues(column, raw, evaluation, research, insights, brief, type, lang, tag_words, threshold)
+          best = fixed if fixed
+          break
+        end
+        break if rewrites >= max_rewrites
 
         # 直して点が下がった場合は、一番点の高かった版から直し直す
         ensure_not_cancelled!(column)
@@ -207,6 +216,24 @@ class SeoArticlePipeline
         "insights=#{insights.size} model=#{writer_model}"
       )
       true
+    end
+
+    # 合格点の版に残った事実の誤りだけを直し、直した版も合格点なら直した版を採る（点のぶれより、誤りが無いことを優先する）
+    def fix_factual_issues(column, raw, evaluation, research, insights, brief, type, lang, tag_words, threshold)
+      facts = Array(evaluation.dig(:metrics, :factual_issues))
+      return nil if facts.empty?
+
+      ensure_not_cancelled!(column)
+      patched = patch_article(raw, { metrics: { issues: facts, axes: {} } }, research, insights)
+      return nil if patched.nil?
+
+      body = finalize_body(patched, research, type, lang, brief)
+      checked = apply_mechanical_checks(strict_evaluate(column, body, brief, insights), body, tag_words)
+      score = checked&.dig(:overall_score).to_f
+      Rails.logger.info("[SeoArticlePipeline] factual_fix score=#{score} fixed=#{facts.size} column_id=#{column.id}")
+      return nil if checked.nil? || score < threshold
+
+      { body: body, raw: patched, evaluation: checked, score: score }
     end
 
     def ensure_not_cancelled!(column)
@@ -335,11 +362,24 @@ class SeoArticlePipeline
       plain.scan(/(?:#{alternation})(?:の)?(?:#{alternation}){2,}/).uniq.first(5)
     end
 
+    # 「AI記事生成 失敗 AI記事 上位表示されない」のように、短い語句を空白で4つ以上並べただけの文字列（「」の中や1行まるごと）。
+    # 文書名のような文（ひらがなの助詞を含む語が多いもの）は除く
+    def keyword_lists(body)
+      plain = body.to_s.gsub(/\[([^\]]*)\]\([^)]*\)/, "\\1")
+      token = '[^\\s「」『』"、。！？!?.,，:：|#*\\->/（）()［］\\[\\]]{1,15}'
+      plain.scan(/(?:^|「|『|")(#{token}(?:[ 　]#{token}){3,})(?=」|』|"|$)/).flatten
+           .reject { |s| s.ascii_only? }
+           .select { |s| words = s.split(/[ 　]/); words.count { |w| !w.match?(/\p{Hiragana}/) } >= (words.size * 0.75) }
+           .uniq.first(5)
+    end
+
     # 文章として成立しない語句の連結や目次の重複は、採点に関係なく大きく減点し、書き直しで直させる
     def apply_mechanical_checks(evaluation, body, tag_words)
       return evaluation if evaluation.nil?
 
       issues = []
+      lists = keyword_lists(body)
+      issues << "検索語句を並べただけの文字列が本文にある（#{lists.join(" / ")}）。文字列ごと削除し、必要なら文章で説明する" if lists.any?
       run_ons = keyword_run_ons(body, tag_words)
       issues << "キーワードが文章にならない形で連結されている箇所がある（#{run_ons.join(" / ")}）。自然な文に直すか削除する" if run_ons.any?
       toc_count = body.to_s.scan(/^## (目次|Table of Contents)\s*$/).size
@@ -728,6 +768,7 @@ class SeoArticlePipeline
         - 見出しごとに段落の数や長さを変え、すべての見出しを同じ型（同じ段落数・同じ文数）にしない
         - 「〜が重要です」「〜が求められます」「〜につながります」のような抽象的な結びは記事全体で3回まで。代わりに具体的な行動・条件・例を書く
         - 関連記事のキーワードを使うときは文の一部として自然に入れ、複数の語句を続けて並べない
+        - 検索語句・キーワードを並べた文字列（例のような形も含む）は、「悪い例」「NG例」としても本文に書かない。キーワードの詰め込みについて説明するときは、文字列を示さずに文章で説明する
         - 会社名・サービス名・問い合わせ先・料金プランなどの宣伝を書かない（宣伝は別の枠で表示される）
         - 「〜が重要です」「〜しましょう」を連発しない。「いかがでしたか」「この記事では」「本記事では」「今回は」は使わない
         - 構成の後に「## よくある質問」（各質問は「### 質問文」、回答は2〜3文）を書く
@@ -763,6 +804,7 @@ class SeoArticlePipeline
       axes["usefulness"] = { score: [axes["usefulness"][:score].to_i - use_cut, 0].max, note: axes["usefulness"][:note] } if axes["usefulness"] && use_cut.positive?
       merged[:overall_score] = axes.values.sum { |a| a[:score].to_i }.to_f
       merged[:metrics][:issues] = claims.map { |c| c[:text] } + Array(merged[:metrics][:issues])
+      merged[:metrics][:factual_issues] = claims.map { |c| c[:text] } + Array(merged[:metrics][:factual_issues])
       merged
     end
 
@@ -779,6 +821,7 @@ class SeoArticlePipeline
           axes: axes,
           feedback: results.map { |r| r[:metrics][:feedback] }.join(" / "),
           issues: results.flat_map { |r| r[:metrics][:issues] }.uniq.first(12),
+          factual_issues: results.flat_map { |r| Array(r[:metrics][:factual_issues]) }.uniq.first(8),
           evaluator: eval_model
         }
       }
@@ -860,6 +903,7 @@ class SeoArticlePipeline
           axes: axes,
           feedback: data["feedback"].to_s.strip,
           issues: Array(data["issues"]).map(&:to_s).reject(&:blank?).first(10),
+          factual_issues: Array(data["factual_issues"]).map(&:to_s).reject(&:blank?).first(6),
           evaluator: eval_model
         }
       }
@@ -914,6 +958,7 @@ class SeoArticlePipeline
             "originality": { "score": 0, "note": "根拠1文" }
           },
           "issues": ["減点した具体的な箇所（本文を短く引用し、どう直すか）"],
+          "factual_issues": ["issues のうち、事実の誤り・出典番号の付け間違い・出典にない断定・作り話に当たるものだけ（無ければ空）"],
           "feedback": "2〜3文の総評"
         }
       PROMPT

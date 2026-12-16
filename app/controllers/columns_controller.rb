@@ -120,7 +120,7 @@ class ColumnsController < ApplicationController
 
     markdown_body = @column.body.presence || "## 記事はまだ生成されていません。"
     markdown_body = GptGenerationLocale.rewrite_structure_headings(markdown_body, language: @column.language)
-    raw_html_body = Kramdown::Document.new(markdown_body).to_html
+    raw_html_body = MarkdownTaskList.apply(Kramdown::Document.new(markdown_body).to_html)
     sanitized_html_body = raw_html_body.gsub(/<span[^>]*>|<\/span>/, '').gsub(/ style=\"[^\"]*\"/, '')
 
     @headings = []
