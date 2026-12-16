@@ -448,9 +448,11 @@ class Dashboard::ColumnsController < ApplicationController
 
     rows = columns.to_a
     slugs = rows.index_with { |c| ColumnKeywordSelector.slugs_for(c) }
+    hosts_by_genre = {}
+    hosts = rows.index_with { |c| hosts_by_genre[[c.genre, c.client_id]] ||= ColumnKeywordSelector.hosts_for(c) }
     metrics =
-      if SearchConsoleMetric.table_exists?
-        SearchConsoleMetric.where(slug: slugs.values.flatten.uniq).pluck(:slug, :query, :impressions, :position)
+      if SearchConsoleMetric.table_exists? && SearchConsoleMetric.column_names.include?("host")
+        SearchConsoleMetric.where(slug: slugs.values.flatten.uniq).pluck(:slug, :query, :impressions, :position, :host)
       else
         []
       end
@@ -461,8 +463,9 @@ class Dashboard::ColumnsController < ApplicationController
 
     rows.index_by(&:id).transform_values do |c|
       list = slugs[c].flat_map { |slug| by_slug[slug] || [] }
+      list = list.select { |row| hosts[c].include?(row[4]) } if hosts[c].any?
       target = ColumnKeywordSelector.normalize(c.try(:target_keyword))
-      hits = target.present? ? list.select { |_s, q, _i, _p| ColumnKeywordSelector.normalize(q) == target } : []
+      hits = target.present? ? list.select { |_s, q, _i, _p, _h| ColumnKeywordSelector.normalize(q) == target } : []
       impressions = hits.sum { |h| h[2].to_i }
       position = impressions.positive? ? (hits.sum { |h| h[3].to_f * h[2].to_i } / impressions).round(1) : nil
       others = target.present? ? Array(owners[[c.genre.to_s, target]]).map(&:first) - [c.id] : []

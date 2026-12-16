@@ -18,6 +18,7 @@ ja:
           autonomous: AI主導生成
           management: クライアント管理
           trial_progress: トライアル着手ログ
+          search_console: Search Console連携
           settings: 設定
           plans: プラン・料金
           api_settings: API設定
@@ -257,6 +258,34 @@ ja:
           pillar_body: 本文完了
           child: 子記事着手済
           converted: 有料化済
+      search_console:
+        title: Search Console連携
+        subtitle: 全サイトを持っているGoogleアカウントで1回連携すると、毎日深夜0時に全サイトの検索実績（直近90日）を取り込みます。
+        connection_title: 連携
+        connected_as: "%{email} で連携中（%{at}）"
+        not_connected_hint: まだ連携していません。Search Consoleで全サイトを見られるGoogleアカウントで連携してください。
+        connect: Googleと連携
+        reconnect: 別のアカウントで連携し直す
+        disconnect: 連携を解除
+        confirm_disconnect: 連携を解除しますか？毎日の取り込みが止まります（取り込み済みのデータは残ります）。
+        import_now: 今すぐ取り込む
+        redirect_uri_note: "Google Cloud の OAuth クライアントの「承認済みのリダイレクト URI」に、次のURLを登録してください。"
+        oauth_missing: .env に GOOGLE_CLIENT_ID と GOOGLE_CLIENT_SECRET が設定されていないため、連携できません。
+        denied: Googleの画面で許可されなかったため、連携していません。
+        state_mismatch: 連携の確認に失敗しました。もう一度「Googleと連携」を押してください。
+        connected: Googleと連携しました。全サイトの取り込みを始めました（数分かかります）。
+        not_connected: Googleと連携されていません。
+        import_started: 取り込みを始めました。数分後にこの画面を開き直すと結果が表示されます。
+        disconnected: 連携を解除しました。
+        import_title: 取り込み結果
+        last_import: "最終取り込み: %{at}"
+        period: "対象期間: %{from}〜%{to}"
+        never_imported: まだ取り込んでいません。
+        site: サイト
+        rows: 取り込んだ行数（ページ×検索語句）
+        result: 結果
+        ok: 成功
+        schedule_note: 毎日深夜0時に自動で取り込みます。
       setting:
         title: 設定
         subtitle: アカウント設定
@@ -819,6 +848,7 @@ en:
           autonomous: Autonomous runs
           management: Management
           trial_progress: Trial progress
+          search_console: Search Console
           settings: Settings
           plans: Billing
           api_settings: API
@@ -1062,6 +1092,34 @@ en:
           pillar_body: Body completed
           child: Child started
           converted: Converted
+      search_console:
+        title: Search Console
+        subtitle: Connect once with the Google account that has all your sites. Search data (last 90 days) for every site is imported every night at 0:00.
+        connection_title: Connection
+        connected_as: "Connected as %{email} (%{at})"
+        not_connected_hint: Not connected yet. Connect with the Google account that can see all sites in Search Console.
+        connect: Connect Google
+        reconnect: Reconnect with another account
+        disconnect: Disconnect
+        confirm_disconnect: Disconnect? Daily import will stop (imported data is kept).
+        import_now: Import now
+        redirect_uri_note: "Add this URL to the authorized redirect URIs of the OAuth client in Google Cloud."
+        oauth_missing: GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not set in .env, so you cannot connect.
+        denied: Access was not granted on the Google screen.
+        state_mismatch: Could not verify the connection. Please click Connect Google again.
+        connected: Connected. Import for all sites has started (takes a few minutes).
+        not_connected: Not connected to Google.
+        import_started: Import started. Reopen this page in a few minutes to see the result.
+        disconnected: Disconnected.
+        import_title: Import result
+        last_import: "Last import: %{at}"
+        period: "Period: %{from} - %{to}"
+        never_imported: Not imported yet.
+        site: Site
+        rows: Rows (page x query)
+        result: Result
+        ok: OK
+        schedule_note: Imported automatically every night at 0:00.
       setting:
         title: Settings
         subtitle: Account settings

@@ -35,6 +35,13 @@ Rails.application.routes.draw do
     post 'api_settings/regenerate_api_key', to: 'clients#regenerate_my_api_key'
     get 'api_guide', to: 'api_guide#show'
 
+    # Search Console連携（管理者のみ）
+    get 'search_console', to: 'search_console#show', as: :search_console
+    get 'search_console/connect', to: 'search_console#connect', as: :search_console_connect
+    get 'search_console/callback', to: 'search_console#callback', as: :search_console_callback
+    post 'search_console/import', to: 'search_console#import', as: :search_console_import
+    delete 'search_console', to: 'search_console#destroy'
+
     resources :autonomous_runs, only: [:index, :new, :create, :show, :destroy] do
       member do
         post :approve_child_titles

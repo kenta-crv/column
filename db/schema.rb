@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema.define(version: 2026_12_16_100100) do
+ActiveRecord::Schema.define(version: 2026_12_16_120000) do
 
   create_table "admins", force: :cascade do |t|
     t.string "email", default: "", null: false
@@ -201,6 +201,14 @@ ActiveRecord::Schema.define(version: 2026_12_16_100100) do
     t.datetime "updated_at", precision: 6, null: false
   end
 
+  create_table "search_console_connections", force: :cascade do |t|
+    t.string "email"
+    t.text "refresh_token_ciphertext", null: false
+    t.datetime "connected_at"
+    t.datetime "created_at", precision: 6, null: false
+    t.datetime "updated_at", precision: 6, null: false
+  end
+
   create_table "search_console_metrics", force: :cascade do |t|
     t.string "site", null: false
     t.string "page", null: false
@@ -214,6 +222,8 @@ ActiveRecord::Schema.define(version: 2026_12_16_100100) do
     t.date "period_end", null: false
     t.datetime "created_at", precision: 6, null: false
     t.datetime "updated_at", precision: 6, null: false
+    t.string "host"
+    t.index ["host", "slug"], name: "index_search_console_metrics_on_host_and_slug"
     t.index ["query"], name: "index_search_console_metrics_on_query"
     t.index ["slug"], name: "index_search_console_metrics_on_slug"
   end

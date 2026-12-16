@@ -55,12 +55,29 @@ module ColumnKeywordSelector
   def query_stats(column)
     return [] unless defined?(SearchConsoleMetric) && SearchConsoleMetric.table_exists?
 
-    rows = SearchConsoleMetric.where(slug: slugs_for(column)).to_a
+    rows = metrics_scope(column).to_a
     rows.group_by { |r| r.query.to_s }.map do |query, list|
       impressions = list.sum(&:impressions)
       position = impressions.positive? ? list.sum { |r| r.position * r.impressions } / impressions : list.sum(&:position) / list.size
       { query: query, impressions: impressions, clicks: list.sum(&:clicks), position: position.round(1) }
     end.sort_by { |s| -s[:impressions] }
+  end
+
+  # その記事の実績（ジャンルに登録したサイトのドメインに限る。ドメイン未登録のジャンルはスラッグだけで照合）
+  def metrics_scope(column)
+    scope = SearchConsoleMetric.where(slug: slugs_for(column))
+    hosts = hosts_for(column)
+    hosts.any? ? scope.where(host: hosts) : scope
+  end
+
+  # ジャンル設定の「表示するドメイン」
+  def hosts_for(column)
+    record = GenreRegistry.service_genre_record_for(column.genre, client: column.client)
+    hosts = Array(record&.try(:hosts))
+    hosts = Array(GenreRegistry.genre_entry(column.genre, client: column.client)&.dig(:host)) if hosts.empty?
+    hosts.filter_map { |h| SearchConsoleImporter.normalize_host(h.to_s.sub(%r{\Ahttps?://}, "").split("/").first) }.uniq
+  rescue StandardError
+    []
   end
 
   def slugs_for(column)

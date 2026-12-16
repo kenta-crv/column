@@ -1,0 +1,56 @@
+.api-settings-page
+  .api-settings-header
+    h1.api-settings-title = t("drafity.dashboard.search_console.title")
+    p.api-settings-subtitle = t("drafity.dashboard.search_console.subtitle")
+
+  .api-settings-card
+    .api-settings-card__body
+      .form-section
+        h3.form-section-title = t("drafity.dashboard.search_console.connection_title")
+        - if @connection
+          p.form-text
+            = t("drafity.dashboard.search_console.connected_as", email: @connection.email.presence || "-", at: l(@connection.connected_at || @connection.created_at, format: :short))
+          .search-console-actions
+            = button_to t("drafity.dashboard.search_console.import_now"), dashboard_search_console_import_path, method: :post, class: "btn btn-primary btn-sm", form: { style: "display:inline-block;" }
+            = link_to t("drafity.dashboard.search_console.reconnect"), dashboard_search_console_connect_path, class: "btn btn-secondary btn-sm"
+            = button_to t("drafity.dashboard.search_console.disconnect"), dashboard_search_console_path, method: :delete, class: "btn btn-secondary btn-sm", form: { style: "display:inline-block;" }, data: { confirm: t("drafity.dashboard.search_console.confirm_disconnect") }
+        - else
+          p.form-text = t("drafity.dashboard.search_console.not_connected_hint")
+          - if @oauth_ready
+            = link_to t("drafity.dashboard.search_console.connect"), dashboard_search_console_connect_path, class: "btn btn-primary btn-sm"
+          - else
+            p.form-text.search-console-warning = t("drafity.dashboard.search_console.oauth_missing")
+        p.form-text.search-console-note
+          = t("drafity.dashboard.search_console.redirect_uri_note")
+          br
+          code = @redirect_uri
+
+      .form-section
+        h3.form-section-title = t("drafity.dashboard.search_console.import_title")
+        - if @status.present?
+          p.form-text
+            = t("drafity.dashboard.search_console.last_import", at: l(@status[:at], format: :short))
+            - if @status[:period_start]
+              = " / #{t("drafity.dashboard.search_console.period", from: @status[:period_start], to: @status[:period_end])}"
+          - if @status[:error].present?
+            p.form-text.search-console-warning = @status[:error]
+          - if Array(@status[:sites]).any?
+            table.rich-dashboard-table.search-console-sites
+              thead
+                tr
+                  th = t("drafity.dashboard.search_console.site")
+                  th = t("drafity.dashboard.search_console.rows")
+                  th = t("drafity.dashboard.search_console.result")
+              tbody
+                - Array(@status[:sites]).each do |site|
+                  tr
+                    td = site[:site]
+                    td = number_with_delimiter(@site_counts[site[:site]] || site[:rows].to_i)
+                    td
+                      - if site[:ok]
+                        span.status-badge.published = t("drafity.dashboard.search_console.ok")
+                      - else
+                        span.search-console-warning = site[:error]
+        - else
+          p.form-text = t("drafity.dashboard.search_console.never_imported")
+        p.form-text = t("drafity.dashboard.search_console.schedule_note")
