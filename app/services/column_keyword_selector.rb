@@ -122,7 +122,7 @@ module ColumnKeywordSelector
     target = normalize(column.try(:target_keyword))
     return [] if target.blank?
 
-    scope.where(genre: column.genre).where.not(id: column.id).where.not(target_keyword: [nil, ""])
+    scope.where(genre: column.genre).where.not(id: column.id).where.not(published_at: nil).where.not(target_keyword: [nil, ""])
          .select { |c| normalize(c.target_keyword) == target }
   end
 

@@ -458,7 +458,8 @@ class Dashboard::ColumnsController < ApplicationController
       end
     by_slug = metrics.group_by(&:first)
 
-    owners = base_scope.where.not(target_keyword: [nil, ""]).pluck(:id, :genre, :target_keyword)
+    # 重複の警告は公開中の記事どうしだけで数える（統合で非公開にした記事は検索結果で競合しないため）
+    owners = base_scope.where.not(target_keyword: [nil, ""]).where.not(published_at: nil).pluck(:id, :genre, :target_keyword)
                        .group_by { |_id, genre, kw| [genre.to_s, ColumnKeywordSelector.normalize(kw)] }
 
     rows.index_by(&:id).transform_values do |c|
@@ -468,7 +469,7 @@ class Dashboard::ColumnsController < ApplicationController
       hits = target.present? ? list.select { |_s, q, _i, _p, _h| ColumnKeywordSelector.normalize(q) == target } : []
       impressions = hits.sum { |h| h[2].to_i }
       position = impressions.positive? ? (hits.sum { |h| h[3].to_f * h[2].to_i } / impressions).round(1) : nil
-      others = target.present? ? Array(owners[[c.genre.to_s, target]]).map(&:first) - [c.id] : []
+      others = target.present? && c.published_at.present? ? Array(owners[[c.genre.to_s, target]]).map(&:first) - [c.id] : []
       { position: position, impressions: (impressions if hits.any?), conflicts: others.size }
     end
   rescue StandardError => e
