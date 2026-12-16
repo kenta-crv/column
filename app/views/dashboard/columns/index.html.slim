@@ -251,6 +251,7 @@
             input type="checkbox" class="table-checkbox" id="select-all-columns" onclick="toggleAllColumns(this)"
           th = t("drafity.dashboard.csv.headers.title")
           th = t("drafity.dashboard.labels.status")
+          th = t("drafity.dashboard.labels.target_keyword")
           th = t("drafity.dashboard.labels.created_at")
           th = t("drafity.dashboard.labels.ai_score")
           th = t("drafity.dashboard.labels.actions")
@@ -290,9 +291,25 @@
                   span.status-badge.review_pending = t("drafity.dashboard.labels.pending_review")
                 - else
                   span.status-badge.draft = t("drafity.dashboard.labels.draft")
+              td
+                - kw_stat = (@keyword_stats || {})[c.id] || {}
+                .target-keyword-cell
+                  - if c.try(:target_keyword).present?
+                    .target-keyword-cell__keyword = c.target_keyword
+                    .target-keyword-cell__metrics
+                      - if kw_stat[:impressions]
+                        = "#{t("drafity.dashboard.columns.keyword_position", position: kw_stat[:position])} / #{t("drafity.dashboard.columns.keyword_impressions", count: kw_stat[:impressions])}"
+                      - else
+                        = t("drafity.dashboard.columns.keyword_no_data")
+                    - if kw_stat[:conflicts].to_i.positive?
+                      .target-keyword-cell__warning = "⚠ #{t("drafity.dashboard.columns.keyword_conflict", count: kw_stat[:conflicts])}"
+                  - else
+                    .target-keyword-cell__metrics = t("drafity.dashboard.columns.keyword_unset")
               td.date-text = c.created_at.strftime("%Y/%m/%d %H:%M")
               td
                 = quality_score_cell(c)
+                - if column_needs_check?(c)
+                  .needs-check-badge = t("drafity.dashboard.columns.needs_check")
               td.actions-cell
                 .actions-cell-inner
                   - unless c.generated_body?
@@ -323,7 +340,7 @@
                       path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
         - else
           tr
-            td colspan="6" style="padding: 32px; text-align: center; color: #64748b;"
+            td colspan="7" style="padding: 32px; text-align: center; color: #64748b;"
               = t("drafity.dashboard.columns.empty")
 
 / 6. 下部フッター・ページネーションエリア

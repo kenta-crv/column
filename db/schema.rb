@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema.define(version: 2026_12_11_100000) do
+ActiveRecord::Schema.define(version: 2026_12_16_100100) do
 
   create_table "admins", force: :cascade do |t|
     t.string "email", default: "", null: false
@@ -134,6 +134,8 @@ ActiveRecord::Schema.define(version: 2026_12_11_100000) do
     t.string "language", default: "ja", null: false
     t.string "own_service_url"
     t.datetime "content_updated_at"
+    t.string "target_keyword"
+    t.string "target_keyword_source"
     t.index ["article_type"], name: "index_columns_on_article_type"
     t.index ["client_id"], name: "index_columns_on_client_id"
     t.index ["code"], name: "index_columns_on_code", unique: true
@@ -197,6 +199,23 @@ ActiveRecord::Schema.define(version: 2026_12_11_100000) do
     t.string "photo"
     t.datetime "created_at", precision: 6, null: false
     t.datetime "updated_at", precision: 6, null: false
+  end
+
+  create_table "search_console_metrics", force: :cascade do |t|
+    t.string "site", null: false
+    t.string "page", null: false
+    t.string "slug"
+    t.string "query", null: false
+    t.integer "clicks", default: 0, null: false
+    t.integer "impressions", default: 0, null: false
+    t.float "ctr", default: 0.0, null: false
+    t.float "position", default: 0.0, null: false
+    t.date "period_start", null: false
+    t.date "period_end", null: false
+    t.datetime "created_at", precision: 6, null: false
+    t.datetime "updated_at", precision: 6, null: false
+    t.index ["query"], name: "index_search_console_metrics_on_query"
+    t.index ["slug"], name: "index_search_console_metrics_on_slug"
   end
 
   create_table "service_genres", force: :cascade do |t|

@@ -218,6 +218,7 @@ ja:
         updated_at: 更新日時
         created_at: 生成日時
         ai_score: AIスコア
+        target_keyword: 狙うキーワード
         client: クライアント
         child_articles: 子記事
         started_at: 開始日時
@@ -325,6 +326,12 @@ ja:
         stop_title: 生成停止
         confirm_stop: この記事の生成を停止しますか？
         no_generating: 現在生成中の記事はありません
+        keyword_position: "%{position}位"
+        keyword_impressions: "表示%{count}回"
+        keyword_no_data: 検索実績なし
+        keyword_unset: 未設定
+        keyword_conflict: "同じキーワードの記事が他に%{count}件"
+        needs_check: 要確認（80点未満）
         bulk_approve: 選択項目を承認・本文生成
         bulk_publish: 選択項目を公開
         bulk_reset: 本文を削除
@@ -1016,6 +1023,7 @@ en:
         updated_at: Updated
         created_at: Created
         ai_score: AI score
+        target_keyword: Target keyword
         client: Client
         child_articles: Children
         started_at: Started
@@ -1123,6 +1131,12 @@ en:
         stop_title: Stop generation
         confirm_stop: Stop generating this article?
         no_generating: No articles generating
+        keyword_position: "Rank %{position}"
+        keyword_impressions: "%{count} impressions"
+        keyword_no_data: No search data
+        keyword_unset: Not set
+        keyword_conflict: "%{count} other article(s) target this keyword"
+        needs_check: Needs check (below 80)
         bulk_approve: Approve & generate
         bulk_publish: Publish selected
         bulk_reset: Clear body

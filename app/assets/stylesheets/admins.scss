@@ -4355,3 +4355,35 @@ body.admin-body.sidebar-open {
     max-width: 140px;
   }
 }
+
+/* 記事一覧: 狙うキーワード欄・要確認 */
+.target-keyword-cell {
+  min-width: 140px;
+  max-width: 220px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.target-keyword-cell__keyword {
+  font-weight: 600;
+  color: var(--text-main, #0f172a);
+  word-break: break-all;
+}
+.target-keyword-cell__metrics {
+  color: var(--text-muted, #64748b);
+}
+.target-keyword-cell__warning {
+  margin-top: 2px;
+  color: #b45309;
+  font-weight: 600;
+}
+.needs-check-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}

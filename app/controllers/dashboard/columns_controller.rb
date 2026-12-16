@@ -59,6 +59,8 @@ class Dashboard::ColumnsController < ApplicationController
     @per_page = PER_PAGE_OPTIONS.include?(params[:per].to_i) ? params[:per].to_i : 30
     # body 全文を読み込まない（一覧表示が明らかに重くなる主因）
     @columns = scope.with_list_attributes.page(params[:page]).per(@per_page)
+    @columns = @columns.select("columns.target_keyword, columns.target_keyword_source") if Column.column_names.include?("target_keyword")
+    @keyword_stats = dashboard_keyword_stats(@columns, base_scope)
 
     pillar_ids = @columns.select(&:pillar?).map(&:id)
     @child_counts = if pillar_ids.any?
@@ -439,6 +441,37 @@ class Dashboard::ColumnsController < ApplicationController
   end
 
   private
+
+  # 一覧の「狙うキーワード」欄: Search Consoleでの順位・表示回数と、同じ語句を狙う記事の数
+  def dashboard_keyword_stats(columns, base_scope)
+    return {} unless Column.column_names.include?("target_keyword")
+
+    rows = columns.to_a
+    slugs = rows.index_with { |c| ColumnKeywordSelector.slugs_for(c) }
+    metrics =
+      if SearchConsoleMetric.table_exists?
+        SearchConsoleMetric.where(slug: slugs.values.flatten.uniq).pluck(:slug, :query, :impressions, :position)
+      else
+        []
+      end
+    by_slug = metrics.group_by(&:first)
+
+    owners = base_scope.where.not(target_keyword: [nil, ""]).pluck(:id, :genre, :target_keyword)
+                       .group_by { |_id, genre, kw| [genre.to_s, ColumnKeywordSelector.normalize(kw)] }
+
+    rows.index_by(&:id).transform_values do |c|
+      list = slugs[c].flat_map { |slug| by_slug[slug] || [] }
+      target = ColumnKeywordSelector.normalize(c.try(:target_keyword))
+      hits = target.present? ? list.select { |_s, q, _i, _p| ColumnKeywordSelector.normalize(q) == target } : []
+      impressions = hits.sum { |h| h[2].to_i }
+      position = impressions.positive? ? (hits.sum { |h| h[3].to_f * h[2].to_i } / impressions).round(1) : nil
+      others = target.present? ? Array(owners[[c.genre.to_s, target]]).map(&:first) - [c.id] : []
+      { position: position, impressions: (impressions if hits.any?), conflicts: others.size }
+    end
+  rescue StandardError => e
+    Rails.logger.warn("[Dashboard] keyword stats unavailable: #{e.class}: #{e.message}")
+    {}
+  end
 
   def title_suggestion_ui_config
     if client_signed_in?

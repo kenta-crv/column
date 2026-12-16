@@ -145,10 +145,13 @@ class SeoArticlePipeline
 
       insights = original_insights(genre, column)
       related = related_articles(column, type)
+      # 狙う検索語句を決める（Search Consoleの実績 → ジャンルの狙う語句 → キーワード欄。決まらなければ調査で決める）
+      assign_target_keyword(column)
 
       ensure_not_cancelled!(column)
       research = web_research? ? research(column, genre, context, lang) : empty_research
       research[:competitors] = competitor_pages(research[:top_results], column, genre)
+      assign_research_keyword(column, research[:main_keyword])
 
       ensure_not_cancelled!(column)
       brief = build_brief(column, type, genre, context, research, lang, insights)
@@ -162,13 +165,36 @@ class SeoArticlePipeline
       ensure_not_cancelled!(column)
       raw = enforce_length(raw, brief, type, lang)
 
-      # 採点 → 基準未満なら書き直し（最大 max_rewrites 回）。一番点数の高い版を採用する
-      # 採点はシステム内で行わない（ローカルで80点を超えた手順と同じ: 構成 → 執筆 → 文字数調整 → 仕上げ）
-      body = finalize_body(raw, research, type, lang, brief)
-      best = { body: body, evaluation: nil, score: nil }
+      # 採点 → 80点未満なら指摘箇所だけを直す（最大 max_rewrites 回）。一番点数の高い版を採用する
+      threshold = strict_min_score
+      tag_words = keyword_tag_words(column, related)
+      best = nil
       rewrites = 0
+      loop do
+        body = finalize_body(raw, research, type, lang, brief)
+        evaluation = strict_evaluate(column, body, brief, insights)
+        evaluation = apply_mechanical_checks(evaluation, body, tag_words)
+        score = evaluation&.dig(:overall_score).to_f
+        Rails.logger.info("[SeoArticlePipeline] score=#{score} rewrite=#{rewrites} strict=#{strict} column_id=#{column.id}")
+        best = { body: body, raw: raw, evaluation: evaluation, score: score } if best.nil? || score > best[:score]
+        break if evaluation.nil? || score >= threshold || rewrites >= max_rewrites
+
+        # 直して点が下がった場合は、一番点の高かった版から直し直す
+        ensure_not_cancelled!(column)
+        patched = patch_article(best[:raw], best[:evaluation], research, insights)
+        break if patched.nil?
+
+        raw = patched
+        rewrites += 1
+      end
+
+      body = best[:body]
       if GptGenerationLocale.failed_output?(body) || body.scan(/^## /).size < 3
         raise ColumnBodyGenerator::EmptyOutputError, "本文の生成に失敗しました（見出し構成が不足しています）"
+      end
+      # 既存記事の書き直しは、80点未満なら元の本文のまま残す（新しい記事は保存し、一覧に「要確認」と出す）
+      if strict && (best[:evaluation].nil? || best[:score] < threshold)
+        raise QualityGateError.new(best[:score], Array(best[:evaluation]&.dig(:metrics, :issues)).first(3).join(" / ").presence || best[:evaluation]&.dig(:metrics, :feedback).to_s)
       end
       Rails.logger.info("[SeoArticlePipeline] previous_body_chars=#{column.body.to_s.length} column_id=#{column.id}") if strict
       BulkRewriteLog.keep_previous_body(column) if strict
@@ -187,6 +213,32 @@ class SeoArticlePipeline
       return unless column.id && GenerateColumnBodyJob.cancelled?(column.id)
 
       raise GenerationCancelledError, "記事生成がユーザー操作で停止されました"
+    end
+
+    def assign_target_keyword(column)
+      return unless column.has_attribute?(:target_keyword)
+
+      choice = ColumnKeywordSelector.choose(column)
+      attrs = { target_keyword: choice&.dig(:keyword), target_keyword_source: choice&.dig(:source) }
+      column.persisted? ? column.update_columns(attrs) : column.assign_attributes(attrs)
+    rescue StandardError => e
+      Rails.logger.warn("[SeoArticlePipeline] keyword selection failed: #{e.class}: #{e.message}")
+    end
+
+    # 狙う語句が決まらなかった記事は、調査で決めた語句を使う
+    def assign_research_keyword(column, keyword)
+      return unless column.respond_to?(:has_attribute?) && column.has_attribute?(:target_keyword)
+      return if column.target_keyword.present? || keyword.blank?
+
+      attrs = { target_keyword: keyword.to_s.strip.truncate(60), target_keyword_source: "research" }
+      column.persisted? ? column.update_columns(attrs) : column.assign_attributes(attrs)
+    rescue StandardError => e
+      Rails.logger.warn("[SeoArticlePipeline] research keyword not saved: #{e.class}: #{e.message}")
+    end
+
+    # 記事で狙う検索語句（決めた語句 → キーワード欄の先頭語句）
+    def target_keyword_for(column)
+      column.try(:target_keyword).presence || primary_keyword(column.keyword)
     end
 
     def last_error
@@ -383,7 +435,7 @@ class SeoArticlePipeline
         #{column.title}
 
         【指定キーワード】
-        #{primary_keyword(column.keyword) || "（未指定。タイトルから決める）"}
+        #{target_keyword_for(column) || "（未指定。タイトルから決める）"}
 
         【業界】
         #{genre[:category]}
@@ -499,7 +551,7 @@ class SeoArticlePipeline
         #{children.present? ? "子記事（詳細はここで扱うため概要に留める）:\n#{children.map { |t| "- #{t}" }.join("\n")}" : ""}
 
         【指定キーワード】
-        #{primary_keyword(column.keyword) || research[:main_keyword] || "（タイトルから決める）"}
+        #{target_keyword_for(column) || research[:main_keyword] || "（タイトルから決める）"}
 
         【調査結果】
         検索意図: #{research[:search_intent] || "（調査なし。タイトルから推定）"}
@@ -685,11 +737,33 @@ class SeoArticlePipeline
     # ==========================================================
     # 厳格な採点（記事全文を読み、専門メディアの編集長が公開可否を判断する水準）。
     # 旧来の EvaluateColumnQualityJob の評価軸は使わない
-    # 採点は1回ごとのぶれが大きい（同じ記事で±10点）ため、2回採点して平均する
+    # 採点は1回ごとのぶれが大きい（同じ記事で±10点）ため、3回採点して平均する
     def strict_evaluate(column, body, brief, insights = [])
-      results = 2.times.map { Thread.new { strict_evaluate_once(column, body, brief, insights) } }.map(&:value).compact
+      threads = 3.times.map { Thread.new { strict_evaluate_once(column, body, brief, insights) } }
+      # 作り話の確認も1回ごとにぶれるため2回行い、指摘の少ない方を採る（言いがかりの減点を避ける）
+      claim_threads = 2.times.map { Thread.new { unsupported_first_hand_claims(body, insights) } }
+      results = threads.map(&:value).compact
+      claims = claim_threads.map(&:value).min_by(&:size) || []
       return nil if results.empty?
-      return results.first if results.size == 1
+
+      merged = results.size == 1 ? results.first : average_evaluations(results)
+      return merged if claims.empty?
+
+      # 作り話の疑いは件数と重さに応じて減点し、直す箇所に加える
+      # （重い: 一次情報に無い数値・結果・評価 → 一次情報-2・正確性-1 / 軽い: 一次情報を膨らませた言い方 → 一次情報-1）
+      axes = merged[:metrics][:axes]
+      heavy = claims.count { |c| c[:severity] == "high" }
+      light = claims.size - heavy
+      orig_cut = [heavy * 2 + light, 10].min
+      use_cut = [heavy, 5].min
+      axes["originality"] = { score: [axes["originality"][:score].to_i - orig_cut, 0].max, note: claims.first[:text] } if axes["originality"]
+      axes["usefulness"] = { score: [axes["usefulness"][:score].to_i - use_cut, 0].max, note: axes["usefulness"][:note] } if axes["usefulness"] && use_cut.positive?
+      merged[:overall_score] = axes.values.sum { |a| a[:score].to_i }.to_f
+      merged[:metrics][:issues] = claims.map { |c| c[:text] } + Array(merged[:metrics][:issues])
+      merged
+    end
+
+    def average_evaluations(results)
 
       axes = results.first[:metrics][:axes].keys.index_with do |key|
         scores = results.map { |r| r[:metrics][:axes][key][:score].to_i }
@@ -705,6 +779,48 @@ class SeoArticlePipeline
           evaluator: eval_model
         }
       }
+    end
+
+    # 運営者自身の結果として書かれた文が、登録された一次情報に本当にあるかを1文ずつ確かめる（作り話の検出）
+    def unsupported_first_hand_claims(body, insights)
+      return [] if insights.blank?
+
+      prompt = <<~PROMPT
+        記事の中から、運営者（当メディア・自社・実際の運用）自身の取り組み・結果・数値・評価として書かれた文や表の行をすべて抜き出し、
+        それぞれが【一次情報】に書かれている内容と一致するかを判定してください。
+        一次情報に無い内容が含まれていれば unsupported に入れ、severity を付けてください。
+        - high: 一次情報に無い数値・点数・結果・評価・実施した事実（例：「高評価を得た」「順位が上がった」「フローを変更した」）
+        - low: 一次情報の事実はあるが、効果や意味づけを少し膨らませた言い方（例：「情報密度が高まった」）
+        対象は「当メディアでは」「自社で」「実際に」「〜しました」のように、運営者が過去に行ったこと・得た結果として書かれた文だけです。
+        「〜します」「〜を確認します」のような一般的な手順の説明や提案、一般論、「例：」と明示された文例は対象外です。
+
+        【一次情報】
+        #{insights_block(insights)}
+
+        【記事】
+        #{body.to_s.truncate(24_000)}
+
+        【出力（JSONのみ）】
+        { "unsupported": [ { "quote": "記事の該当箇所（短く）", "reason": "一次情報と違う点", "severity": "high または low" } ] }
+      PROMPT
+      payload = { model: eval_model, messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" } }
+      if reasoning_model?(eval_model)
+        payload[:reasoning_effort] = "medium"
+        payload[:max_completion_tokens] = 24_000 # 長い記事では考える段階で上限に達し、結果が空になるため
+      else
+        payload[:temperature] = 0
+        payload[:max_tokens] = 2_000
+      end
+      data = parse_json_object(post_json(CHAT_URL, payload, read_timeout: 300)&.dig("choices", 0, "message", "content"))
+      Array(data.is_a?(Hash) ? data["unsupported"] : []).filter_map do |u|
+        next unless u.is_a?(Hash) && u["quote"].present?
+
+        { severity: u["severity"].to_s.strip == "high" ? "high" : "low",
+          text: "作り話の疑い: 「#{u["quote"].to_s.truncate(80)}」（#{u["reason"]}）。一次情報どおりに直すか削除する" }
+      end.first(6)
+    rescue StandardError => e
+      Rails.logger.warn("[SeoArticlePipeline] claim check failed: #{e.class}: #{e.message}")
+      []
     end
 
     def strict_evaluate_once(column, body, brief, insights = [])
@@ -751,24 +867,33 @@ class SeoArticlePipeline
 
     def strict_evaluation_prompt(column, body, brief, insights)
       <<~PROMPT
-        次の記事を、専門メディアの編集長として厳しく採点してください。各軸0〜20点の整数、合計100点です。
+        次の記事を、専門メディアの編集長として採点してください。各軸0〜20点の整数、合計100点です。
 
-        【採点の目安】
-        - 80点以上: 編集者が手を入れずにそのまま公開できる。一次情報・正確さ・読みやすさがそろっている
-        - 60〜70点台: 構成は整っているが、一般論中心・具体性不足・小さな誤りがある
-        - 50点台以下: 誤った記述、文章として成立しない箇所、他サイトと差がない内容
-        AIが一般的な知識をまとめただけの記事は、文章が整っていても65点を超えない。
+        【点数の目安】
+        - 85点以上: 出典どおりで誤りがなく、運営者の一次情報が具体的に入り、読者がすぐ行動できる
+        - 80点前後: 小さな言い過ぎや重複が1〜2か所あるが、そのまま公開できる
+        - 65〜75点: 構成は整っているが、一般論が中心、または出典にない断定が複数ある
+        - 60点以下: 事実と違う記述、作り話、文章として成立しない箇所、テーマと関係ない内容が目立つ
 
-        【評価軸と減点の決まり】
-        - structure（構成・検索意図）: 検索した人の疑問に答える順か。結論が先にあるか。見出しの重複や目次の重複は減点
-        - seo（キーワードの使い方）: メインキーワードが自然な日本語で入っているか。キーワードを並べただけの文字列・不自然な連結が1か所でもあれば5点以下
-        - readability（読みやすさ・編集品質）: 段落や文の型が全見出しで同じ、「〜が重要です」「〜が求められます」などの抽象的な結びが多い、といったAI特有の単調さは減点
-        - usefulness（正確性・具体性）: 公式情報の誤読や誇張（推奨を必須と書く、ガイドライン案や対象が限られる文書を一般の義務のように書く、出典にない評価基準やペナルティを断定する等）は1か所につき3点減点（事実と逆の記述は1か所で10点以下）。読者が次に取る行動が具体的に分かるか
-        - originality（経験・独自性）: 下記「運営者の一次情報」の具体的な数値・手順・結果が本文で使われているか。一次情報が本文に無く一般論のまとめなら8点以下。上位記事に無い視点があるか
+        【減点するのは次の問題だけ（言い回しの好みや、書き足すとさらに良くなる点では減点しない）】
+        - 事実と違う記述、出典にない断定（ペナルティ・義務・必須など）、推奨を必須のように書く言い過ぎ
+        - 作り話（運営者の一次情報に無い結果・実績・事例）
+        - キーワードを並べただけの文字列、不自然なリンクの語句
+        - 記事テーマと関係の薄い段落・よくある質問
+        - 同じ内容の繰り返し、目次や見出しの重複
+        - 運営者の一次情報が本文に使われていない、または一次情報と違う数値・言い換え
+        - 「〜が重要です」のような抽象的な結びが多く、読者が何をすればよいか分からない
+
+        【評価軸】
+        - structure（構成・検索意図）: 検索した人の疑問に答える順か、結論が先か
+        - seo（キーワードの使い方）: メインキーワードが自然な日本語で入っているか
+        - readability（読みやすさ）: 繰り返しや単調さがないか
+        - usefulness（正確性・具体性）: 上の誤り・言い過ぎがないか、手順や判断基準が具体的か
+        - originality（一次情報・独自性）: 運営者の一次情報が具体的に使われているか、上位記事に無い視点があるか
 
         【記事情報】
         タイトル: #{column.title}
-        メインキーワード: #{primary_keyword(column.keyword) || brief["keyword"]}
+        メインキーワード: #{target_keyword_for(column) || brief["keyword"]}
 
         【運営者の一次情報（本文に出てくる場合は事実として扱う。作り話ではない）】
         #{insights_block(insights)}
@@ -785,7 +910,7 @@ class SeoArticlePipeline
             "usefulness":  { "score": 0, "note": "根拠1文" },
             "originality": { "score": 0, "note": "根拠1文" }
           },
-          "issues": ["直すべき具体的な箇所（本文を短く引用し、どう直すか）"],
+          "issues": ["減点した具体的な箇所（本文を短く引用し、どう直すか）"],
           "feedback": "2〜3文の総評"
         }
       PROMPT

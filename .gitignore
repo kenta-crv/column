@@ -44,3 +44,6 @@
 .env*
 *.swp
 .env*
+
+# Search Console サービスアカウントの鍵ファイル
+/config/search_console.json

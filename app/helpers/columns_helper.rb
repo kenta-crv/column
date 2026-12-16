@@ -256,6 +256,14 @@ module ColumnsHelper
     link_to text, columns_index_path(genre: key), class: "btn btn-primary"
   end
 
+  # 新しい生成の仕組みで採点され、80点に届かなかった未公開の記事（公開前に人が確認する）
+  def column_needs_check?(column)
+    return false unless column.generated_body? && !column.published?
+
+    metrics = column.evaluation_metrics.is_a?(Hash) ? column.evaluation_metrics.deep_stringify_keys : {}
+    metrics["evaluator"].present? && column.quality_score.to_f.positive? && column.quality_score.to_f < SeoArticlePipeline.strict_min_score
+  end
+
   def quality_score_cell(column)
     score = column.quality_score
     return content_tag(:div, "評価待ち", class: "quality-score-pending") unless QualityScorePresenter.scored?(score)
