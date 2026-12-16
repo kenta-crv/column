@@ -567,6 +567,9 @@ ja:
         original_insights: 自社だけが持つ情報（記事の独自性）
         ph_original_insights: '例: 導入社数120社、平均2か月で公開開始。よく受ける質問「翻訳だけで順位は上がる？」。現場で多い失敗はhreflangの設定漏れ。'
         original_insights_hint: 実績の数値、事例、よく受ける質問、現場で分かったことを書いてください。記事を書くときに最優先で使い、他サイトにない内容にします。事実だけを書いてください。
+        market_notes: 最新の前提（市場の現状）
+        ph_market_notes: '例: 2026年はメーカーによる自販機の無償設置がほぼ無くなり、商業施設や駅構内以外では設置が難しい。'
+        market_notes_hint: AIが古い情報のまま記事を書かないよう、今の市場の状況を書いてください。記事の調査・執筆・採点で前提として使い、これと矛盾する内容は書かせません（本文に必ず入れるものではありません）。
         integration: 連携設定（任意）
         integration_hint: 記事生成のみの場合は空欄のままで問題ありません。保存時にアクセス中のドメインが自動で登録されます。
         hosts: ホスト（ドメイン）
@@ -1406,6 +1409,9 @@ en:
         original_insights: Your own insights (article originality)
         ph_original_insights: 'e.g. 120 companies onboarded, first article live in 2 months on average. Common question: does translation alone rank? Most common mistake: missing hreflang.'
         original_insights_hint: Add your own numbers, cases, common customer questions and field know-how. Articles use this first so they say something other sites do not. Facts only.
+        market_notes: Current market context
+        ph_market_notes: 'e.g. In 2026 manufacturers have almost stopped free vending machine placement outside stations and malls.'
+        market_notes_hint: Describe the current market so AI does not write from outdated information. Used as a premise for research, writing and scoring; content that contradicts it is not allowed (it does not have to appear in articles).
         integration: Integrations (optional)
         integration_hint: Leave blank for article generation only. The current domain
           is registered on save.

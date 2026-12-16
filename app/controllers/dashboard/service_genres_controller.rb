@@ -231,7 +231,7 @@ class Dashboard::ServiceGenresController < ApplicationController
 
   def service_genre_attributes
     permitted = params.require(:service_genre).permit(
-      :key, :ja, :en, :service_name, :strong_points, :original_insights, :client_id,
+      :key, :ja, :en, :service_name, :strong_points, :original_insights, :market_notes, :client_id,
       :hosts_text, :keywords_text,
       sub_categories_items: [
         :key, :name, :target, :description,
@@ -253,6 +253,7 @@ class Dashboard::ServiceGenresController < ApplicationController
     }
     attrs[:en] = permitted[:en] if ServiceGenre.column_names.include?("en")
     attrs[:original_insights] = permitted[:original_insights] if ServiceGenre.column_names.include?("original_insights")
+    attrs[:market_notes] = permitted[:market_notes] if ServiceGenre.column_names.include?("market_notes")
     apply_client_genre_identity!(attrs) unless acting_as_admin?
     if ServiceGenre.column_names.include?("column_cta")
       attrs[:column_cta] = build_column_cta(params.dig(:service_genre, :column_cta))

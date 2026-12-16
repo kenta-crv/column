@@ -15,6 +15,8 @@ module ColumnKeywordSelector
   # 決めた語句を保存して返す（{ keyword:, source: } / 決められなければ nil）
   def assign!(column, taken = nil)
     return nil unless own_site?(column)
+    # 手動で決めた語句（新規作成時など）は自動で変えない
+    return nil if column.try(:target_keyword_source) == "manual" && column.target_keyword.present?
 
     choice = choose(column, taken)
     # ルールで決まらない記事は、前回の生成時に調査で決めた語句をそのまま使う

@@ -66,6 +66,12 @@
         = f.text_area :original_insights, class: "form-control", rows: 6, placeholder: t("drafity.dashboard.genres.ph_original_insights")
         small.form-text = t("drafity.dashboard.genres.original_insights_hint")
 
+    - if service_genre.has_attribute?(:market_notes)
+      .form-group
+        = f.label :market_notes, t("drafity.dashboard.genres.market_notes")
+        = f.text_area :market_notes, class: "form-control", rows: 4, placeholder: t("drafity.dashboard.genres.ph_market_notes")
+        small.form-text = t("drafity.dashboard.genres.market_notes_hint")
+
   details.form-section.form-section--collapsible
     summary.form-section-title = t("drafity.dashboard.genres.integration")
     p.sub-categories-intro

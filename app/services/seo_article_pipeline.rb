@@ -151,10 +151,12 @@ class SeoArticlePipeline
       ensure_not_cancelled!(column)
       research = web_research? ? research(column, genre, context, lang) : empty_research
       research[:competitors] = competitor_pages(research[:top_results], column, genre)
+      research[:market_notes] = market_notes(genre, column)
       assign_research_keyword(column, research[:main_keyword])
 
       ensure_not_cancelled!(column)
       brief = build_brief(column, type, genre, context, research, lang, insights)
+      brief["market_notes"] = research[:market_notes] if brief.is_a?(Hash)
       raise ColumnBodyGenerator::EmptyOutputError, "記事構成の生成に失敗しました（#{last_error} / 執筆モデル: #{writer_model}）" if brief.nil?
 
       ensure_not_cancelled!(column)
@@ -303,7 +305,7 @@ class SeoArticlePipeline
       return unless column.has_attribute?(:target_keyword)
       return unless column.try(:client_id).nil?
       # 毎晩の取り込みで決めた語句（Search Console・ジャンル）がある記事は、それをそのまま使う
-      return if column.target_keyword.present? && %w[search_console genre].include?(column.try(:target_keyword_source).to_s)
+      return if column.target_keyword.present? && %w[search_console genre manual].include?(column.try(:target_keyword_source).to_s)
 
       choice = ColumnKeywordSelector.choose(column)
       attrs = { target_keyword: choice&.dig(:keyword), target_keyword_source: choice&.dig(:source) }
@@ -355,6 +357,16 @@ class SeoArticlePipeline
       category = genre_data[:ja] || GenreRegistry.to_ja(code, client: client) || "その他"
 
       { code: code, sub_key: sub_key, genre_data: genre_data || {}, sub_data: sub_data, category: category }
+    end
+
+    # ジャンルに登録された「最新の前提」（市場の現状など。古い情報で書かないための前提）
+    def market_notes(genre, column)
+      record = GenreRegistry.service_genre_record_for(genre[:code], client: column.client)
+      return "" unless record&.has_attribute?(:market_notes)
+
+      record.market_notes.to_s.strip.truncate(2_000)
+    rescue StandardError
+      ""
     end
 
     # ジャンルに登録された「自社だけが持つ情報」を1行1項目で返す
@@ -548,6 +560,9 @@ class SeoArticlePipeline
         #{genre[:category]}
         #{context}
 
+        【最新の前提（運営者が把握している現在の状況。これと矛盾する古い情報を書かない・集めない。本文で必ず使う必要はない）】
+        #{market_notes(genre, column).presence || "（なし）"}
+
         【手順】
         1. タイトルから、読者が実際に検索する語句（メインキーワード）を1つ決める。指定キーワードがあればそれを使う
         2. その語句で検索し、上位ページが答えている疑問、共通する見出し、上位ページに足りない情報を整理する
@@ -682,6 +697,9 @@ class SeoArticlePipeline
         #{genre[:category]}
         #{context}
 
+        【最新の前提（運営者が把握している現在の状況。これと矛盾する古い情報を書かない・集めない。本文で必ず使う必要はない）】
+        #{research[:market_notes].presence || "（なし）"}
+
         【記事テーマ・追加指示】
         #{column.prompt.presence || "なし"}
 
@@ -797,6 +815,9 @@ class SeoArticlePipeline
 
         【記事テーマ・追加指示】
         #{column.prompt.presence || "なし"}
+
+        【最新の前提（運営者が把握している現在の状況。これと矛盾する古い情報を書かない・集めない。本文で必ず使う必要はない）】
+        #{research[:market_notes].presence || "（なし）"}
 
         【書き方（厳守）】
         - #{language_rule}
@@ -1060,6 +1081,9 @@ class SeoArticlePipeline
         【記事情報】
         タイトル: #{column.title}
         メインキーワード: #{target_keyword_for(column) || brief["keyword"]}
+
+        【最新の前提（運営者が把握している現在の状況。これと矛盾する記述は factual として挙げる）】
+        #{brief["market_notes"].presence || "（なし）"}
 
         【出典の内容（本文の［1］などの番号ごと。ここに書かれている内容は確認済みの事実として扱い、「出典にない断定」として減点しない）】
         #{sources.presence || "（なし）"}

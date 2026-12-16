@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema.define(version: 2026_12_16_120000) do
+ActiveRecord::Schema.define(version: 2026_12_16_140000) do
 
   create_table "admins", force: :cascade do |t|
     t.string "email", default: "", null: false
@@ -244,6 +244,7 @@ ActiveRecord::Schema.define(version: 2026_12_16_120000) do
     t.json "column_cta", default: {}
     t.string "en"
     t.text "original_insights"
+    t.text "market_notes"
     t.index ["client_id", "key"], name: "index_service_genres_on_client_id_and_key", unique: true
     t.index ["client_id"], name: "index_service_genres_on_client_id"
   end
