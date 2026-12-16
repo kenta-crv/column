@@ -737,13 +737,12 @@ class SeoArticlePipeline
     # ==========================================================
     # 厳格な採点（記事全文を読み、専門メディアの編集長が公開可否を判断する水準）。
     # 旧来の EvaluateColumnQualityJob の評価軸は使わない
-    # 採点は1回ごとのぶれが大きい（同じ記事で±10点）ため、3回採点して平均する
+    # 採点は1回ごとのぶれが大きい（同じ記事で±10点）ため、2回採点して平均する
     def strict_evaluate(column, body, brief, insights = [])
-      threads = 3.times.map { Thread.new { strict_evaluate_once(column, body, brief, insights) } }
-      # 作り話の確認も1回ごとにぶれるため2回行い、指摘の少ない方を採る（言いがかりの減点を避ける）
-      claim_threads = 2.times.map { Thread.new { unsupported_first_hand_claims(body, insights) } }
+      threads = 2.times.map { Thread.new { strict_evaluate_once(column, body, brief, insights) } }
+      claims_thread = Thread.new { unsupported_first_hand_claims(body, insights) }
       results = threads.map(&:value).compact
-      claims = claim_threads.map(&:value).min_by(&:size) || []
+      claims = claims_thread.value || []
       return nil if results.empty?
 
       merged = results.size == 1 ? results.first : average_evaluations(results)
