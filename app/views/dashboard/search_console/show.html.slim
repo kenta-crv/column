@@ -18,7 +18,7 @@
           p.form-text = t("drafity.dashboard.search_console.not_connected_hint")
           - if @oauth_ready
             .search-console-actions
-              = link_to t("drafity.dashboard.search_console.connect"), dashboard_search_console_connect_path, class: "btn btn-primary btn-sm"
+              = link_to t("drafity.dashboard.search_console.connect"), dashboard_search_console_connect_path, class: "btn btn-sm search-console-connect"
           - else
             p.form-text.search-console-warning = t("drafity.dashboard.search_console.oauth_missing")
         p.form-text.search-console-note

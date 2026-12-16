@@ -4415,12 +4415,22 @@ body.admin-body.sidebar-open {
 }
 .search-console-actions .btn-primary {
   color: #ffffff;
-  background-color: #3b82f6;
-  border-color: #2563eb;
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  border-color: transparent;
 }
 .search-console-actions .btn-primary:hover {
-  background-color: #2563eb;
-  border-color: #1d4ed8;
+  color: #ffffff;
+  background: linear-gradient(135deg, #4338ca 0%, #6d28d9 100%);
+  border-color: transparent;
+}
+.search-console-actions .search-console-connect {
+  color: #ffffff;
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  border-color: transparent;
+}
+.search-console-actions .search-console-connect:hover {
+  color: #ffffff;
+  background: linear-gradient(135deg, #4338ca 0%, #6d28d9 100%);
 }
 .search-console-actions .btn-secondary {
   color: var(--text-muted, #64748b);
