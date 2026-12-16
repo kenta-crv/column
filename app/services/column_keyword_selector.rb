@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
+require "set"
+
 # 記事ごとに「狙う検索語句」を1つ決める。
 #   材料: ジャンル設定の「キーワード」欄（そのジャンルで狙う語句）と、Search Console の実績（その記事で実際に表示された語句）
 #   1. 記事の表示回数が多く、順位が5〜30位の語句のうち、狙う語句を含むもの
-#   2. 1が無ければ、狙う語句の中からタイトルに合うもの
+#   2. 1が無ければ、狙う語句の中からタイトルに合うもの（2語以上の具体的な語句だけ。同じジャンルで他の記事が使っている語句は使わない）
 #   3. それも無ければ、キーワード欄の語句、無ければ調査の段階で決める
 module ColumnKeywordSelector
   POSITION_RANGE = (5.0..30.0).freeze
@@ -11,10 +13,10 @@ module ColumnKeywordSelector
   module_function
 
   # 決めた語句を保存して返す（{ keyword:, source: } / 決められなければ nil）
-  def assign!(column)
+  def assign!(column, taken = nil)
     return nil unless own_site?(column)
 
-    choice = choose(column)
+    choice = choose(column, taken)
     # ルールで決まらない記事は、前回の生成時に調査で決めた語句をそのまま使う
     return nil if choice.nil? && column.try(:target_keyword_source) == "research"
 
@@ -23,8 +25,15 @@ module ColumnKeywordSelector
     choice
   end
 
+  # 親記事 → 古い記事の順に決め、ルール2の語句が同じジャンルの記事どうしで重ならないようにする
   def assign_all!(scope = Column.all)
-    scope.where(client_id: nil).find_each.count { |column| assign!(column).present? }
+    taken = Hash.new { |h, k| h[k] = Set.new }
+    columns = scope.where(client_id: nil).order(Arel.sql("CASE WHEN article_type = 'pillar' THEN 0 ELSE 1 END"), :id).to_a
+    columns.count do |column|
+      choice = assign!(column, taken)
+      taken[column.genre.to_s] << normalize(choice[:keyword]) if choice && choice[:source] == "genre"
+      choice.present?
+    end
   end
 
   # Search Console連携とキーワード選定は運営者（管理者）自身のサイトの記事だけに使う。
@@ -33,7 +42,7 @@ module ColumnKeywordSelector
     column.try(:client_id).nil?
   end
 
-  def choose(column)
+  def choose(column, taken = nil)
     return nil unless own_site?(column)
 
     targets = target_keywords(column)
@@ -44,8 +53,12 @@ module ColumnKeywordSelector
                   .max_by { |s| s[:impressions] }
       return { keyword: best[:query], source: "search_console" } if best
 
+      # 「防犯カメラ」のような1語の語句は大まかすぎて多くの記事に当てはまるため使わない
       title = normalize(column.title)
-      fit = targets.select { |t| words(t).all? { |w| title.include?(w) } }.max_by { |t| words(t).join.length }
+      used = taken ? taken[column.genre.to_s] : Set.new
+      fit = targets.select { |t| words(t).size >= 2 && words(t).all? { |w| title.include?(w) } }
+                   .reject { |t| used.include?(normalize(t)) }
+                   .max_by { |t| words(t).join.length }
       return { keyword: fit, source: "genre" } if fit
     end
 
