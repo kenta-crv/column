@@ -120,6 +120,7 @@ class ColumnsController < ApplicationController
 
     markdown_body = @column.body.presence || "## 記事はまだ生成されていません。"
     markdown_body = GptGenerationLocale.rewrite_structure_headings(markdown_body, language: @column.language)
+    markdown_body = markdown_body.gsub(/[ \t　]*[\[［]I\d+(?:\s*[,、]\s*I\d+)*[\]］]/, "") # 一次情報のID（[I2] など）は表示しない
     raw_html_body = MarkdownTaskList.apply(Kramdown::Document.new(markdown_body).to_html)
     sanitized_html_body = raw_html_body.gsub(/<span[^>]*>|<\/span>/, '').gsub(/ style=\"[^\"]*\"/, '')
 

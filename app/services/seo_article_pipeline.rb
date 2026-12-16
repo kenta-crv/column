@@ -252,6 +252,8 @@ class SeoArticlePipeline
     def assign_target_keyword(column)
       return unless column.has_attribute?(:target_keyword)
       return unless column.try(:client_id).nil?
+      # 毎晩の取り込みで決めた語句（Search Console・ジャンル）がある記事は、それをそのまま使う
+      return if column.target_keyword.present? && %w[search_console genre].include?(column.try(:target_keyword_source).to_s)
 
       choice = ColumnKeywordSelector.choose(column)
       attrs = { target_keyword: choice&.dig(:keyword), target_keyword_source: choice&.dig(:source) }
@@ -996,7 +998,7 @@ class SeoArticlePipeline
         - 段落ごと削る場合は after を空文字にする（よくある質問を削るときは、質問の見出しの段落と回答の段落の両方を削る）
         - 出典のない断定（ペナルティ・除外・義務・必須など）は、使ってよい事実の範囲に弱めるか削る
         - 抽象的な文は、具体的な手順・条件・例に置き換える。例の中に実績のような数値は入れない
-        - [F1] などの出典IDは消さない。表やリストの形は保つ
+        - [F1] などの出典IDは消さない。一次情報のID（I1 など）は本文に書かない。表やリストの形は保つ
         - 直す段落は12個まで。直す必要のない段落は出力しない
         #{factual_only ? "- 今回は事実の誤り・出典の付け間違いの修正だけを行う。指摘された文だけを書き換え、同じ段落のほかの文、箇条書きの項目、表の行はそのまま残す。段落を削らない（after を空にしない）" : ""}
 
@@ -1124,6 +1126,7 @@ class SeoArticlePipeline
       text = GptArticleGenerator.sanitize_markdown_table(body.dup)
       text = apply_citations(text, research[:facts], lang)
       text = text.gsub(/[（(]\s*F\d+(?:\s*[,、]\s*F\d+)*\s*[）)]/, "") # 見出し等に残ったID
+      text = text.gsub(/[ \t　]*[\[［]I\d+(?:\s*[,、]\s*I\d+)*[\]］]/, "") # 一次情報のID（[I2] など）は読者に見せない
       text = text.gsub(/^(\#{2,3} [^\n]+)\n(?!\n)/, "\\1\n\n")
       text = text.gsub(/([^\n])\n(\#{2,3} )/, "\\1\n\n\\2")
       if lang == :ja
