@@ -224,7 +224,7 @@ class SeoArticlePipeline
       return nil if facts.empty?
 
       ensure_not_cancelled!(column)
-      patched = patch_article(raw, { metrics: { issues: facts, axes: {} } }, research, insights)
+      patched = patch_article(raw, { metrics: { issues: facts, axes: {} } }, research, insights, factual_only: true)
       return nil if patched.nil?
 
       body = finalize_body(patched, research, type, lang, brief)
@@ -232,8 +232,14 @@ class SeoArticlePipeline
       score = checked&.dig(:overall_score).to_f
       Rails.logger.info("[SeoArticlePipeline] factual_fix score=#{score} fixed=#{facts.size} column_id=#{column.id}")
       return nil if checked.nil? || score < threshold
+      # 直したことで5点以上下がった場合は、内容が崩れたとみなして直す前の版を採る
+      return nil if score <= evaluation[:overall_score].to_f - 5
 
       { body: body, raw: patched, evaluation: checked, score: score }
+    end
+
+    def item_count(text)
+      text.to_s.lines.count { |l| l.match?(/\A\s*(?:[-*+]\s|\d+\.\s|\|)/) }
     end
 
     def ensure_not_cancelled!(column)
@@ -728,8 +734,8 @@ class SeoArticlePipeline
         【上位記事に無く、この記事で扱う論点（独自性）】
         #{bullet(brief["gaps"])}
 
-        【関連記事（話題が重なる箇所では、そのキーワードを自然な日本語の形でそのまま使う。リンク記法は書かない）】
-        #{related.present? ? related.first(12).map { |r| "- #{r[:title]}#{r[:keyword] ? "（キーワード: #{naturalize_query(r[:keyword], [r[:keyword]])}）" : ""}" }.join("\n") : "- なし"}
+        【関連記事（内容を重ねないための参考。記事名やキーワードを本文に無理に入れない。リンク記法は書かない）】
+        #{related.present? ? related.first(12).map { |r| "- #{r[:title]}" }.join("\n") : "- なし"}
 
         【記事テーマ・追加指示】
         #{column.prompt.presence || "なし"}
@@ -767,7 +773,7 @@ class SeoArticlePipeline
         - 使える事実に書かれていない評価基準・ペナルティ・義務・禁止事項を推測で書かない
         - 見出しごとに段落の数や長さを変え、すべての見出しを同じ型（同じ段落数・同じ文数）にしない
         - 「〜が重要です」「〜が求められます」「〜につながります」のような抽象的な結びは記事全体で3回まで。代わりに具体的な行動・条件・例を書く
-        - 関連記事のキーワードを使うときは文の一部として自然に入れ、複数の語句を続けて並べない
+        - 関連記事の記事名やキーワードを文に押し込まない。「〇〇の△△」のように語句をつないだ不自然な表現を作らない
         - 検索語句・キーワードを並べた文字列（例のような形も含む）は、「悪い例」「NG例」としても本文に書かない。キーワードの詰め込みについて説明するときは、文字列を示さずに文章で説明する
         - 会社名・サービス名・問い合わせ先・料金プランなどの宣伝を書かない（宣伝は別の枠で表示される）
         - 「〜が重要です」「〜しましょう」を連発しない。「いかがでしたか」「この記事では」「本記事では」「今回は」は使わない
@@ -965,7 +971,8 @@ class SeoArticlePipeline
     end
 
     # 採点で指摘された箇所だけを直す。本文を段落（空行区切り）に番号を付けて渡し、直す段落の番号と直した段落を受け取る
-    def patch_article(raw, evaluation, research, insights)
+    # factual_only: true のときは、事実の誤り・出典の付け間違いがある文だけを直す（段落・箇条書きの項目・表の行は消さない）
+    def patch_article(raw, evaluation, research, insights, factual_only: false)
       issues = Array(evaluation.dig(:metrics, :issues))
       axes = evaluation.dig(:metrics, :axes) || {}
       blocks = raw.to_s.split(/\n{2,}/)
@@ -991,6 +998,7 @@ class SeoArticlePipeline
         - 抽象的な文は、具体的な手順・条件・例に置き換える。例の中に実績のような数値は入れない
         - [F1] などの出典IDは消さない。表やリストの形は保つ
         - 直す段落は12個まで。直す必要のない段落は出力しない
+        #{factual_only ? "- 今回は事実の誤り・出典の付け間違いの修正だけを行う。指摘された文だけを書き換え、同じ段落のほかの文、箇条書きの項目、表の行はそのまま残す。段落を削らない（after を空にしない）" : ""}
 
         【出力（JSONのみ）】
         { "edits": [ { "block": 12, "after": "直した段落全体" } ] }
@@ -1021,6 +1029,8 @@ class SeoArticlePipeline
         idx = e["block"].to_i - 1
         next unless idx.between?(0, blocks.size - 1)
         next if blocks[idx].start_with?("#") && !e["after"].to_s.start_with?("#") && e["after"].to_s.strip.present?
+        # 事実の修正では、段落を消したり、箇条書きの項目・表の行を減らしたりした修正は使わない
+        next if factual_only && (e["after"].to_s.strip.empty? || item_count(e["after"]) < item_count(blocks[idx]))
 
         blocks[idx] = e["after"].to_s.strip
         applied += 1

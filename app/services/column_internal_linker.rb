@@ -46,21 +46,16 @@ class ColumnInternalLinker
     end
   end
 
+  # リンクを付ける語句: 記事タイトルの前半（「｜」より前）と、1語だけのキーワード。
+  # 複数語のキーワードを「AIコンテンツのGoogle」のようにつないだ語句は、不自然な文言になるため使わない
   def self.phrases_for(target, language)
     list = []
     keyword = target.keyword.to_s.strip
     if keyword.present?
-      if language.to_s == "en"
-        list << keyword
-      else
-        parts = keyword.split(/[[:space:]、,，]+/).reject(&:empty?)
-        # 4語以上はタグの羅列なので、先頭2語だけをリンクの語句にする
-        parts = parts.first(2) if parts.size > 3
-        list << (parts.size > 1 ? parts.first + "の" + parts.drop(1).join : parts.first.to_s)
-        list << parts.join
-      end
+      parts = keyword.split(language.to_s == "en" ? /[,，]+/ : /[[:space:]、,，]+/).map(&:strip).reject(&:empty?)
+      list << parts.first if parts.size == 1
     end
-    head = target.title.to_s.split(/[｜|:：]/).first.to_s.strip
+    head = target.title.to_s.split(/[｜|:：？?]/).first.to_s.strip
     list << head if head.length.between?(MIN_PHRASE_LENGTH, 24)
     list.map(&:strip).uniq.select { |ph| ph.length >= MIN_PHRASE_LENGTH }
   end
