@@ -9,7 +9,7 @@
         h3.form-section-title = t("drafity.dashboard.search_console.connection_title")
         - if @connection
           p.form-text
-            = t("drafity.dashboard.search_console.connected_as", email: @connection.email.presence || "-", at: l(@connection.connected_at || @connection.created_at, format: :short))
+            = t("drafity.dashboard.search_console.connected_as", email: @connection.email.presence || "-", at: (@connection.connected_at || @connection.created_at).in_time_zone.strftime("%Y/%m/%d %H:%M"))
           .search-console-actions
             = button_to t("drafity.dashboard.search_console.import_now"), dashboard_search_console_import_path, method: :post, class: "btn btn-primary btn-sm", form: { style: "display:inline-block;" }
             = link_to t("drafity.dashboard.search_console.reconnect"), dashboard_search_console_connect_path, class: "btn btn-secondary btn-sm"
@@ -29,7 +29,7 @@
         h3.form-section-title = t("drafity.dashboard.search_console.import_title")
         - if @status.present?
           p.form-text
-            = t("drafity.dashboard.search_console.last_import", at: l(@status[:at], format: :short))
+            = t("drafity.dashboard.search_console.last_import", at: @status[:at].respond_to?(:in_time_zone) ? @status[:at].in_time_zone.strftime("%Y/%m/%d %H:%M") : @status[:at].to_s)
             - if @status[:period_start]
               = " / #{t("drafity.dashboard.search_console.period", from: @status[:period_start], to: @status[:period_end])}"
           - if @status[:error].present?
