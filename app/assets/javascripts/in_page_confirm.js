@@ -61,6 +61,9 @@
     ok.focus();
   }
 
+  // ページ内のスクリプトから使う版：inPageConfirm(文言, OKのとき実行する関数)
+  window.inPageConfirm = function(message, onOk) { buildDialog(message, onOk); };
+
   window.Rails.confirm = function(message, element) {
     if (!element) return window.confirm(message);
     buildDialog(message, function() {

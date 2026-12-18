@@ -110,11 +110,9 @@ javascript:
             return;
           }
 
-          const confirmed = confirm(fmt(I18nDash.confirmSelected, selected.length));
-          if (confirmed) {
-            runAllField.value = "0";
-            form.submit();
-          }
+          const go = function() { runAllField.value = "0"; form.submit(); };
+          if (window.inPageConfirm) { window.inPageConfirm(fmt(I18nDash.confirmSelected, selected.length), go); }
+          else if (confirm(fmt(I18nDash.confirmSelected, selected.length))) { go(); }
         };
       }
 
@@ -125,11 +123,9 @@ javascript:
             return;
           }
 
-          const confirmed = confirm(fmt(I18nDash.confirmAll, missingImageTotal));
-          if (confirmed) {
-            runAllField.value = "1";
-            form.submit();
-          }
+          const goAll = function() { runAllField.value = "1"; form.submit(); };
+          if (window.inPageConfirm) { window.inPageConfirm(fmt(I18nDash.confirmAll, missingImageTotal), goAll); }
+          else if (confirm(fmt(I18nDash.confirmAll, missingImageTotal))) { goAll(); }
         };
       }
 
