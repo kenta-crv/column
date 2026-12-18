@@ -534,6 +534,29 @@ module GenreRegistry
         }
       }
     },
+    japan_export: {
+      ja: "日本車輸出",
+      en: "Japanese used car export",
+      host: ["japan-export.pro"],
+      service_name: "JAPAN Export",
+      columns_index_description: "日本の中古車を海外の会社が仕入れるときの解説です。車の探し方、マッチの流れ、輸出費用の考え方をまとめています。",
+      strong_points: "海外の会社の「この車がほしい」に、日本の中古車会社が提供を申し出ます。申し出があると両社のメッセージが始まり、自動翻訳で条件をすり合わせます。",
+      keywords: ["日本車 輸出", "中古車 輸出", "日本車 仕入れ", "中古車 マッチング", "JAPAN Export"],
+      sub_categories: {
+        matching: {
+          name: "仕入れマッチ",
+          name_en: "Sourcing match",
+          target: "日本車を海外で仕入れたい会社と、海外へ出したい日本の中古車会社",
+          description: "海外の会社が車両を指定してマッチを依頼し、提供できる日本の会社が申し出る。その後は自動翻訳のメッセージで条件を合わせる。",
+          features: ["車両一覧", "マッチ依頼", "提供の申し出", "自動翻訳のメッセージ", "輸出費用の見積"],
+          keywords: ["日本車 仕入れ", "中古車 輸出 マッチング", "日本 中古車 バイヤー"],
+          price_hint: "閲覧とお気に入りは無料。マッチとメッセージは有料プラン（Standard 月額699米ドル）",
+          area: "日本から海外",
+          strengths: "ほしい車と、出せる会社だけがつながる。言語が違ってもメッセージで話を進められる。",
+          industry_weakness: "個別の問い合わせや紹介だけでは、希望する車種と出せる在庫が一致するまで時間がかかりやすい。"
+        }
+      }
+    },
     overseas_seo: {
       ja: "海外SEO",
       en: "Overseas SEO",

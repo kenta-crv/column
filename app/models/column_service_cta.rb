@@ -32,6 +32,20 @@ class ColumnServiceCta
         cta_label: "See Okurite"
       }
     },
+    japan_export: {
+      enabled: true,
+      theme: "japan_export",
+      badge: "JAPAN Export",
+      title: "日本車の仕入れ先を、日本の会社と直接つなぐ",
+      lead: "ほしい車を依頼すると、提供できる日本の会社から申し出が届きます。メッセージは自動翻訳です。",
+      cta_label: "会員登録へ",
+      path: "/register.html",
+      en: {
+        title: "Connect directly with Japanese used car companies",
+        lead: "Request a vehicle and companies that can supply it reply. Messages are translated automatically.",
+        cta_label: "Create an account"
+      }
+    },
     security_camera: {
       enabled: true,
       theme: "security_camera",
