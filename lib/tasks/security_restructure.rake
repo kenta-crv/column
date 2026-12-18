@@ -57,10 +57,9 @@ namespace :security do
 
     merged = %w[security-camera-types-dome-bullet-ptz security-camera-wired-vs-wireless] # 転送先は config/column_redirects.yml
 
-    # 一次情報：ご本人から伺った3行だけ。首都圏の行が入っていれば外す。
+    # 一次情報：ご本人から伺った行だけ。首都圏の行が入っていれば外す（補助金申請代行は前面に出さないため入れない）。
     insights = [
       "機器は、本体価格が安い海外製、施工業者向けの中間層、日本製の3区分から、用途と予算に合わせて選べる",
-      "補助金の申請代行は、申請料無料・成果報酬（補助申請額の20%）で行っている",
       "受注の流れは、Web見積→仮契約→現地調査・詳細見積→補助金申請→本契約後に着手"
     ]
 
@@ -77,7 +76,7 @@ namespace :security do
     # --- 1. 一次情報 ---
     genre = ServiceGenre.find_by(client_id: nil, key: "security_camera") || abort("[security] ジャンル security_camera が見つかりません")
     current = genre.original_insights.to_s.split(/\r?\n/).map(&:strip).reject(&:empty?)
-    updated = current.reject { |l| l.include?("首都圏") }
+    updated = current.reject { |l| l.include?("首都圏") || l.match?(/代行|成果報酬/) }
     updated += insights.reject { |l| updated.include?(l) }
     log.call("一次情報 変更前:\n#{current.join("\n")}\n[security] 一次情報 変更後:\n#{updated.join("\n")}")
     genre.update!(original_insights: updated.join("\n")) unless dry || updated == current

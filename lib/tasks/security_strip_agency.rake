@@ -65,6 +65,10 @@ namespace :security do
     if genre
       lines = genre.original_insights.to_s.split(/\r?\n/)
       kept = lines.reject { |l| l.match?(pattern) }
+      %i[strong_points columns_index_description].each do |attr|
+        v = genre.try(attr).to_s
+        puts "[agency] 確認: ジャンルの #{attr} にも代行の記述があります（記事生成には使われていません）: #{v[/[^。\n]*(?:代行|成果報酬)[^。\n]*/]}" if v.match?(pattern)
+      end
       if kept.size != lines.size
         puts "[agency] 一次情報から外す行: #{(lines - kept).join(' / ')}"
         genre.update!(original_insights: kept.join("\n")) unless dry
