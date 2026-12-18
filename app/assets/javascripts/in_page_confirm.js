@@ -34,12 +34,12 @@
     var cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.textContent = LABEL_CANCEL;
-    cancel.className = 'btn btn-secondary';
+    cancel.setAttribute('style', 'min-width:96px;padding:8px 16px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;line-height:1.4;' + 'background:#e2e8f0;color:#1e293b;border:1px solid #cbd5e1;');
 
     var ok = document.createElement('button');
     ok.type = 'button';
     ok.textContent = LABEL_OK;
-    ok.className = 'btn btn-primary';
+    ok.setAttribute('style', 'min-width:96px;padding:8px 16px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;line-height:1.4;' + 'background:#4f46e5;color:#fff;border:1px solid #4f46e5;');
 
     function close() {
       document.removeEventListener('keydown', onKey);

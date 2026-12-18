@@ -149,3 +149,7 @@ ai-seo-human-writer-role: ai-seo-best-practices
 ai-generated-content-seo-effect: ai-content-google-seo-latest-conclusion
 quality-of-ai-generated-seo-articles: ai-seo-best-practices
 seo-ai-article-creation-steps: efficient-article-writing-steps-using-ai
+
+# --- 2026-12-18 統合（AI記事の失敗原因と同じテーマ） ---
+ai-seo-pitfalls: causes-of-ai-article-failure-in-search-ranking
+ai-writing-checklist: causes-of-ai-article-failure-in-search-ranking
