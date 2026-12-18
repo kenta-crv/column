@@ -1488,6 +1488,8 @@ body.admin-body {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.5;
+  white-space: nowrap;
+  flex-shrink: 0;
   border-radius: 6px;
   border: 1px solid transparent;
   cursor: pointer;

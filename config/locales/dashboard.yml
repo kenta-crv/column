@@ -361,14 +361,14 @@ ja:
         keyword_unset: 未設定
         keyword_conflict: "同じキーワードの記事が他に%{count}件"
         needs_check: 要確認（80点未満）
-        bulk_approve: 選択項目を承認・本文生成
-        bulk_publish: 選択項目を公開
-        bulk_reset: 本文を削除
-        bulk_rewrite: 選択項目の本文を書き直す
-        bulk_unpublish: 選択項目を非公開
+        bulk_approve: 承認・本文生成
+        bulk_publish: 公開
+        bulk_reset: 本文削除
+        bulk_rewrite: リライト
+        bulk_unpublish: 非公開
         confirm_bulk_rewrite: 選択された記事の本文を新しい生成の仕組みで書き直しますか？新しい本文ができるまで、今の本文は公開されたままです。
         confirm_bulk_unpublish: 選択された記事を非公開にしますか？（あとから再公開できます）
-        bulk_delete: 選択項目を削除
+        bulk_delete: タイトル削除
         confirm_bulk_approve: 選択された記事を承認して本文生成を開始しますか？
         confirm_bulk_publish: 選択された記事をレビュー済みとして公開しますか？
         confirm_bulk_reset: 選択された記事の本文・説明文を削除し、下書きに戻しますか？この操作は取り消せません。
