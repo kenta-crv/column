@@ -5,7 +5,8 @@ require 'securerandom'
 require 'fileutils'
 
 class FluxImageGeneratorService
-  API_URL = 'https://fal.run/fal-ai/flux/schnell'
+  # 2026-12-18: 画質改善のため FLUX.1 [schnell]（約$0.003/枚）から FLUX.2 [pro]（約$0.03/枚）へ変更
+  API_URL = 'https://fal.run/fal-ai/flux-2-pro'
   GPT_API_URL = 'https://api.openai.com/v1/chat/completions'
 
   # Flux は negative prompt 非対応のため、文字なしを positive 表現で強調する
@@ -72,7 +73,6 @@ class FluxImageGeneratorService
     request.body = {
       prompt: prompt,
       image_size: 'landscape_16_9',
-      num_images: 1,
       enable_safety_checker: true,
       # jpegで受け取り、CarrierWave側でWebP+縮小する
       output_format: 'jpeg'
