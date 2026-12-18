@@ -359,6 +359,14 @@ class SeoArticlePipeline
       { code: code, sub_key: sub_key, genre_data: genre_data || {}, sub_data: sub_data, category: category }
     end
 
+    # 英語記事で運営者を指す名前（ジャンルのサービス名。無ければ "our service"）
+    def service_label(column)
+      name = GenreRegistry.genre_entry(column.genre, client: column.client)&.dig(:service_name) if column.respond_to?(:genre) && column.genre.present?
+      name.presence || ENV["TEST_SERVICE_NAME"].presence || "our service"
+    rescue StandardError
+      ENV["TEST_SERVICE_NAME"].presence || "our service"
+    end
+
     # ジャンルに登録された「最新の前提」（市場の現状など。古い情報で書かないための前提）
     def market_notes(genre, column)
       record = GenreRegistry.service_genre_record_for(genre[:code], client: column.client)
@@ -457,6 +465,11 @@ class SeoArticlePipeline
       issues << "検索語句を並べただけの文字列が本文にある（#{lists.join(" / ")}）。文字列ごと削除し、必要なら文章で説明する" if lists.any?
       run_ons = keyword_run_ons(body, tag_words)
       issues << "キーワードが文章にならない形で連結されている箇所がある（#{run_ons.join(" / ")}）。自然な文に直すか削除する" if run_ons.any?
+      if GptGenerationLocale.english?
+        main = body.to_s.split(/^## (?:References|参考資料)\s*$/).first.to_s
+        mixed = main.lines.map(&:strip).select { |l| l.match?(/[\p{Hiragana}\p{Katakana}\p{Han}]/) }.first(5)
+        issues << "英語の記事に日本語が混じっている（#{mixed.map { |l| l[0, 40] }.join(" / ")}）。見出しを含め、該当箇所をすべて自然な英語に直す" if mixed.any?
+      end
       toc_count = body.to_s.scan(/^## (目次|Table of Contents)\s*$/).size
       issues << "目次が#{toc_count}回出ている。1回にする" if toc_count > 1
       return evaluation if issues.empty?
@@ -706,7 +719,7 @@ class SeoArticlePipeline
         【設計ルール】
         - 検索した人が最初に知りたい答えを先に置き、見出しは読者が疑問を持つ順に並べる
         - H2は#{h2_range}個。各H2は別々の疑問に答える。同じ主張の言い換えは禁止
-        - H2・H3にはメインキーワードか関連語句を不自然にならない範囲で含める。検索語句の空白区切りのまま（例:「海外SEO 始め方」）見出しに入れず、自然な日本語にする（例:「海外SEOの始め方」）
+        - H2・H3にはメインキーワードか関連語句を不自然にならない範囲で含める。#{lang == :en ? "検索語句の形（例: import car from japan to kenya）のまま入れず、冠詞・大文字を整えた自然な英語にする（例: Importing a Car from Japan to Kenya）" : "検索語句の空白区切りのまま（例:「海外SEO 始め方」）見出しに入れず、自然な日本語にする（例:「海外SEOの始め方」）"}
         - H2・H3は1つ30字程度まで
         - 上位ページに共通する内容は網羅しつつ、足りない内容を最低1つのH2で扱う
         - 上位記事の実際の構成で、複数の記事が扱っている論点は必ず扱う。どの上位記事にも無い論点を最低1つ入れ、gaps に書く
@@ -718,11 +731,11 @@ class SeoArticlePipeline
         - 各H2のH3は0〜3個。H3が無くても答えられる見出しには付けない
         - format が table のH2では、表の各行をH3で説明し直さない。H3を付けるなら、表に無い判断・手順・注意点に限る
         - 検索意図が費用・相場・期間など数値を求める場合、数値の事実を使う見出しを最初のH2にする
-        - 見出しは日本語で書き、不要な英単語を混ぜない
+        - #{lang == :en ? "見出し・description・answer・example・faq など読者に見える文字列は、すべて自然な英語で書く。日本語を1文字も混ぜない" : "見出しは日本語で書き、不要な英単語を混ぜない"}
         - format は text / table / checklist / steps のどれか。比較は table、確認項目は checklist、手順は steps
         - target_length は#{range.min}〜#{range.max}#{unit}の範囲で、上位記事の文字数も参考に、検索意図に答えるのに必要な最小限の長さにする
         - faq は本文で扱わない細かい疑問を2〜3個。outline の answers・h3 と同じ疑問、本文の結論を聞き直すだけの質問は入れない
-        - description は全角80〜120字。メインキーワードを自然な日本語にして前半に入れ、記事で分かることを具体的に書く
+        - #{lang == :en ? "description は英語で140〜160文字（characters）。メインキーワードを自然な英語（冠詞・大文字を整えた形）にして前半に入れ、記事で分かることを具体的に書く" : "description は全角80〜120字。メインキーワードを自然な日本語にして前半に入れ、記事で分かることを具体的に書く"}
         - slug は英小文字のケバブケースで4語以上
         - JSON以外は出力しない
 
@@ -828,7 +841,7 @@ class SeoArticlePipeline
         - 1段落は3文まで。1文は#{lang == :en ? "25 words" : "60字"}程度まで。専門用語は初出で短く説明する
         - 見出しは構成の「## 」「### 」を1行に1つずつ、そのまま使う。複数の見出しを1行にまとめない。構成にない見出しを足さない。「# 」（H1）や目次は書かない
         - 見出しの直後には空行を入れる。見出しの中に [F1] などのIDを書かない
-        - メインキーワードは「海外SEO 始め方」のような検索語句の形（語句の間の空白）のまま文中に書かず、「海外SEOの始め方」のように自然な日本語にして使う
+        - #{lang == :en ? "メインキーワードは検索語句の形（例: import car from japan to kenya）のまま文中に書かず、冠詞・前置詞・大文字を整えた自然な英語（例: import a car from Japan to Kenya）にして使う" : "メインキーワードは「海外SEO 始め方」のような検索語句の形（語句の間の空白）のまま文中に書かず、「海外SEOの始め方」のように自然な日本語にして使う"}
         - 冒頭の結論文には、使える事実に書かれた内容を使う場合だけIDを付ける
         - 形式が table の見出しにはMarkdown表を1つ（ヘッダー直下に |---| 行、列数をそろえる）、checklist は「- [ ] 」、steps は番号付きリストを入れ、前後に説明文を書く
         - 使える事実を使った文の末尾には [F1] のようにIDを付ける。同じ段落で同じIDは1回だけ付ける。IDの無い数値は書かない。数値が無い部分は「〜によって変わる」と条件で説明する
@@ -839,7 +852,7 @@ class SeoArticlePipeline
         - 同じ事実・同じ説明・同じ手順を2回以上書かない。前の見出しで説明した内容は「前述の〜」と短く触れるだけにする
         - 表で示した項目を、直後の見出しや段落で1項目ずつ説明し直さない。表を使うなら表で完結させ、見出しでは表に無い判断や手順を書く
         - 構成で割り当てた自社だけが持つ情報は、割り当てた見出しで必ず数値ごと書く。同じ実績（統合した本数、転送した件数など）を別の見出しで2回目に書かない
-        - 自社だけが持つ情報は「当メディアでは」「実際の運用では」のように書き、会社名は出さない。内容を誇張・変更しない。IDは付けない
+        - #{lang == :en ? "自社だけが持つ情報は、サービス名を主語にして英語で書く（例: \"On #{service_label(column)}, ...\"）。\"our media\" や \"at our media\" とは書かない" : "自社だけが持つ情報は「当メディアでは」「実際の運用では」のように書き、会社名は出さない"}。内容を誇張・変更しない。IDは付けない
         - 各見出しには構成の「入れる具体物」を必ず入れる。説明だけで終わる見出しを作らない。例文や記入例は「例：」と示し、実在の事例のように書かない
         - 読者が記事を読んだ後に何から始めればよいかが分かるよう、最初の一歩を具体的に書く
         - 体験談、架空の事例、架空の調査、架空の専門家コメントを作らない（自社だけが持つ情報に書かれたものは使ってよい）
@@ -934,7 +947,7 @@ class SeoArticlePipeline
         一次情報に無い内容が含まれていれば unsupported に入れ、severity を付けてください。
         - high: 一次情報に無い数値・点数・結果・評価・実施した事実（例：「高評価を得た」「順位が上がった」「フローを変更した」）
         - low: 一次情報の事実はあるが、効果や意味づけを少し膨らませた言い方（例：「情報密度が高まった」）
-        対象は「当メディアでは」「自社で」「実際に」「〜しました」「当メディアでは〜しています」「〜を基準にしています」のように、運営者が行ったこと・行っている運用・得た結果として書かれた文です。
+        対象は「当メディアでは」「自社で」「実際に」「〜しました」「当メディアでは〜しています」「〜を基準にしています」（英語の記事では "On <サービス名>, ..." "we ..." "our ..." "at our media"）のように、運営者が行ったこと・行っている運用・得た結果として書かれた文です。
         「〜します」「〜を確認します」のような一般的な手順の説明や提案、一般論、「例：」と明示された文例は対象外です。
 
         kind は "first_hand" にしてください。
@@ -1269,6 +1282,10 @@ class SeoArticlePipeline
         text = dedupe_citations_per_paragraph(text)
         keywords = [brief["keyword"], *Array(brief["related_keywords"])]
         text = text.gsub(/^(\#{2,3} )(.+)$/) { "#{Regexp.last_match(1)}#{naturalize_query(Regexp.last_match(2), keywords)}" }
+      end
+      if lang == :en
+        # 「[5] [1] [2] [5]」のように並んだ出典番号の重複をまとめる
+        text = text.gsub(/(?:[ \t]*\[\d+\])+/) { |group| " " + group.scan(/\[\d+\]/).uniq.join(" ") }
       end
       text = dedupe_paragraphs(text)
       text = remove_empty_sections(text)
