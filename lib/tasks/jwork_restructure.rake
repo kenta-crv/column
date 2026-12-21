@@ -7,7 +7,7 @@
 # 済んだ作業は飛ばすので、途中で止まっても再実行できる（書き直しは REWRITE_FROM=slug で途中から再開）。
 # 日本語の求職者向けAmazonドライバー記事16本＋1本は、ユーザーの判断待ちのため触らない。
 namespace :jwork do
-  desc "J Work記事の整理（非公開158本・親子の付け替え・タイトル・新規3本・書き直し126本）"
+  desc "J Work記事の整理（非公開158本・親子の付け替え・タイトル・新規3本・書き直し73本）"
   task restructure: :environment do
     EnvFile.load!
     dry = ENV["DRY_RUN"].present?
@@ -449,7 +449,75 @@ namespace :jwork do
       foreign-driver-guide-2026
     ]
 
+    # 費用を抑えるため、書き直すのは Google で表示実績（直近3か月5回以上）がある記事・対象を変えた記事・親記事だけ（2026-12-22）
+    rewrite_children = %w[
+      warehouse-hiring-cost-comparison
+      warehouse-sorting-hub-picking-packing
+      warehouse-peak-season-hiring-conditions
+      warehouse-early-night-shift-hiring
+      warehouse-inbound-outbound-scope
+      warehouse-packing-sorting-hiring-methods
+      warehouse-picking-staff-hiring
+      warehouse-job-posting-no-applicants
+      restaurant-lunch-hall-kitchen-hiring
+      restaurant-evening-weekend-staff-hiring
+      restaurant-prep-dish-work-scope
+      restaurant-hall-staff-hiring-job-conditions
+      restaurant-foreign-talent-hiring-guide
+      restaurant-job-posting-no-applicants
+      english-school-hiring-cost-comparison
+      english-school-fulltime-teacher-alternatives
+      corporate-english-teacher-hiring
+      native-english-teacher-hiring-conditions
+      english-school-evening-weekend-teacher-hiring
+      english-teacher-hiring-dispatch-outsourcing-direct
+      kids-english-teacher-hiring-job-conditions
+      language-school-lesson-outsourcing-scope
+      hotel-hiring-retention-onboarding
+      hotel-hiring-cost-job-ads-dispatch-agency
+      hotel-kitchen-staff-hiring-conditions
+      hotel-night-shift-staffing-hiring
+      hotel-room-cleaning-outsourcing-scope
+      hotel-cleaning-staff-hiring-methods
+      hotel-front-desk-hiring-success
+      factory-foreign-talent-onboarding-training-instructions
+      factory-continuous-staffing-busy-season-plan
+      factory-auto-plant-stable-hiring-manufacturing
+      factory-food-plant-staffing-shortage-hiring
+      foreign-employment-onboarding
+      foreign-employment-working-conditions
+      foreign-employment-coe-from-abroad
+      foreign-employment-hello-work-notification
+      foreign-employment-hiring-cautions
+      technical-intern-training-work-jobs-plan-scope
+      permanent-resident-work-jobs-employers-check
+      transition-from-training-to-specific-skills-1-and-partial-transition
+      training-and-practice-qualification-target-fields-council-membership-and-occupat
+      legal-risk-foreign-employee-employment-measures
+      ikusei-shuro-acceptance-procedures
+      ikusei-shuro-staff-roles-acceptance
+      ikusei-shuro-plan-certification
+      skill-training-to-ikusei-shuro-transition
+      tokutei-gino-1go-vs-ikusei-shuro
+      foreign-worker-unpaid-wages-consultation-hotlines
+      foreign-worker-harassment-actions
+      skill-training-until-when-transition
+      amazon-delivery-permanent-resident-visa-system
+      foreign-recruitment-legal-considerations-amazon-delivery
+      challenges-and-solutions-in-foreign-recruitment-for-amazon-delivery-companies
+      improving-japanese-skills-for-foreign-delivery-personnel
+      foreign-driver-employment-contract-guide
+      staff-scheduling-amazon-delivery
+      driver-shortage-amazon-delivery-reward-system-review
+      efficient-amazon-delivery-driver-training-program
+      amazon-delivery-driver-retention-strategies
+      amazon-delivery-cargo
+      amazon-driver-complete-guide-delivery-hiring
+      amazon-dsp-driver-cargo
+    ]
+
     # --- 0. 対象の確認 ---
+    abort("[jwork] 書き直し対象に残す記事以外が含まれています") unless (rewrite_children - keep_children).empty?
     all_slugs = merge.keys + merge.values.flatten + keep_children + keep_pillars
     missing = all_slugs.uniq.reject { |s| find.call(s) }
     abort("[jwork] 見つからない記事があります: #{missing.join(' ')}") if missing.any?
@@ -558,7 +626,7 @@ namespace :jwork do
     end
 
     # --- 6. 書き直し（子記事 → 親記事の順。80点未満は元の本文のまま） ---
-    rewrite = keep_children + keep_pillars
+    rewrite = rewrite_children + keep_pillars
     if (from = ENV["REWRITE_FROM"]).present? && (i = rewrite.index(from))
       rewrite = rewrite[i..]
     end
