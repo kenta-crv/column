@@ -7,7 +7,7 @@
 # 済んだ作業は飛ばすので、途中で止まっても再実行できる（書き直しは REWRITE_FROM=slug で途中から再開）。
 # 日本語の求職者向けAmazonドライバー記事16本＋1本は、ユーザーの判断待ちのため触らない。
 namespace :jwork do
-  desc "J Work記事の整理（非公開158本・親子の付け替え・タイトル・新規3本・書き直し73本）"
+  desc "J Work記事の整理（非公開159本・親子の付け替え・タイトル・新規3本・書き直し72本）"
   task restructure: :environment do
     EnvFile.load!
     dry = ENV["DRY_RUN"].present?
@@ -224,7 +224,8 @@ namespace :jwork do
       foreign-worker-employment-subsidies-latest-and-how-to-use
       foreign-worker-employment-subsidy-types-and-application-procedure
     ],
-      "foreign-employment-hiring-cautions" => %w[
+      "legal-risk-foreign-employee-employment-measures" => %w[
+      foreign-employment-hiring-cautions
       foreign-worker-employment-selection-criteria-points
     ],
       "permanent-resident-work-jobs-employers-check" => %w[
@@ -294,16 +295,82 @@ namespace :jwork do
       "foreign-worker-labor-dispute-consultation-public-agencies" => "外国人従業員の労務トラブル対応｜未払い・ハラスメントと公的窓口",
       "improving-japanese-skills-for-foreign-delivery-personnel" => "外国人ドライバーの日本語力｜住所の漢字を読むために配送会社が確認すること",
       "foreign-employment-onboarding" => "外国人雇用の受け入れ｜入社後に企業が整えること（住民登録・保険・口座の支援）",
-      "english-school-hiring-methods-job-dispatch-agency" => "英会話スクール・語学教室の人手不足を解消する採用方法｜求人・派遣・人材紹介・業務委託を比較"
+      "english-school-hiring-methods-job-dispatch-agency" => "英会話スクール・語学教室の人手不足を解消する採用方法｜求人・派遣・人材紹介・業務委託を比較",
+      "legal-risk-foreign-employee-employment-measures" => "外国人を雇うときの注意点と法的リスク｜在留カードの確認と不法就労を防ぐ対策"
     }
     keywords = {
-      "foreign-driver-guide-2026" => "外国人ドライバー 配送",
+      "warehouse-hiring-cost-comparison" => "物流倉庫 採用コスト",
+      "warehouse-sorting-hub-picking-packing" => "仕分け 人手不足",
+      "warehouse-peak-season-hiring-conditions" => "倉庫 繁忙期 採用",
+      "warehouse-early-night-shift-hiring" => "倉庫 夜勤 採用",
+      "warehouse-inbound-outbound-scope" => "入出庫 業務範囲",
+      "warehouse-packing-sorting-hiring-methods" => "梱包スタッフ 採用",
+      "warehouse-picking-staff-hiring" => "ピッキングスタッフ 採用",
+      "warehouse-job-posting-no-applicants" => "倉庫 求人 応募がない",
+      "restaurant-lunch-hall-kitchen-hiring" => "ランチ 人手不足",
+      "restaurant-evening-weekend-staff-hiring" => "飲食店 夜間スタッフ 採用",
+      "restaurant-prep-dish-work-scope" => "洗い場 仕込み 業務範囲",
+      "restaurant-hall-staff-hiring-job-conditions" => "ホールスタッフ 採用",
+      "restaurant-foreign-talent-hiring-guide" => "飲食店 外国人 採用",
+      "restaurant-job-posting-no-applicants" => "飲食店 求人 応募がない",
+      "english-school-hiring-cost-comparison" => "英会話スクール 採用コスト",
+      "english-school-fulltime-teacher-alternatives" => "英会話講師 正社員 採用",
+      "corporate-english-teacher-hiring" => "企業向け英会話 講師 採用",
+      "native-english-teacher-hiring-conditions" => "ネイティブ講師 採用",
+      "english-school-evening-weekend-teacher-hiring" => "英会話講師 夜間 土日",
+      "english-teacher-hiring-dispatch-outsourcing-direct" => "英語講師 派遣 業務委託",
+      "kids-english-teacher-hiring-job-conditions" => "子供英会話 講師 採用",
+      "language-school-lesson-outsourcing-scope" => "語学教室 業務委託",
+      "hotel-hiring-retention-onboarding" => "ホテル 定着率",
+      "hotel-hiring-cost-job-ads-dispatch-agency" => "ホテル 採用コスト",
+      "hotel-kitchen-staff-hiring-conditions" => "ホテル 調理スタッフ 採用",
+      "hotel-night-shift-staffing-hiring" => "ホテル 夜勤 採用",
+      "hotel-room-cleaning-outsourcing-scope" => "客室清掃 業務委託",
+      "hotel-cleaning-staff-hiring-methods" => "ホテル清掃スタッフ 採用",
+      "hotel-front-desk-hiring-success" => "ホテルフロント 採用",
+      "factory-foreign-talent-onboarding-training-instructions" => "工場 外国人 受け入れ",
+      "factory-continuous-staffing-busy-season-plan" => "工場 繁忙期 人員確保",
+      "factory-auto-plant-stable-hiring-manufacturing" => "自動車工場 採用",
+      "factory-food-plant-staffing-shortage-hiring" => "食品工場 人手不足",
+      "foreign-employment-onboarding" => "外国人雇用 受け入れ",
+      "foreign-employment-working-conditions" => "外国人 労働条件",
+      "foreign-employment-coe-from-abroad" => "在留資格認定証明書 企業",
+      "foreign-employment-hello-work-notification" => "外国人雇用状況届出",
+      "technical-intern-training-work-jobs-plan-scope" => "技能実習 職種",
+      "permanent-resident-work-jobs-employers-check" => "永住者 就労制限",
+      "transition-from-training-to-specific-skills-1-and-partial-transition" => "育成就労 特定技能 移行",
+      "training-and-practice-qualification-target-fields-council-membership-and-occupat" => "育成就労 対象分野",
+      "legal-risk-foreign-employee-employment-measures" => "外国人雇用 注意点",
+      "ikusei-shuro-acceptance-procedures" => "育成就労 受け入れ 手続き",
+      "ikusei-shuro-staff-roles-acceptance" => "育成就労 責任者 指導員",
+      "ikusei-shuro-plan-certification" => "育成就労計画 認定",
+      "skill-training-to-ikusei-shuro-transition" => "技能実習 育成就労 移行",
+      "tokutei-gino-1go-vs-ikusei-shuro" => "特定技能 育成就労 違い",
       "foreign-worker-unpaid-wages-consultation-hotlines" => "外国人 未払い賃金",
       "foreign-worker-harassment-actions" => "外国人 ハラスメント 対策",
-      "foreign-worker-labor-dispute-consultation-public-agencies" => "外国人 労務トラブル",
+      "skill-training-until-when-transition" => "技能実習 いつまで",
+      "amazon-delivery-permanent-resident-visa-system" => "永住者 ドライバー 採用",
+      "foreign-recruitment-legal-considerations-amazon-delivery" => "外国人ドライバー 採用 注意点",
+      "challenges-and-solutions-in-foreign-recruitment-for-amazon-delivery-companies" => "配送会社 外国人採用 課題",
       "improving-japanese-skills-for-foreign-delivery-personnel" => "外国人ドライバー 日本語",
-      "foreign-employment-onboarding" => "外国人雇用 受け入れ",
-      "english-school-hiring-methods-job-dispatch-agency" => "英会話講師 採用"
+      "foreign-driver-employment-contract-guide" => "外国人ドライバー 雇用契約",
+      "staff-scheduling-amazon-delivery" => "Amazon配送 シフト",
+      "driver-shortage-amazon-delivery-reward-system-review" => "配送ドライバー 報酬",
+      "efficient-amazon-delivery-driver-training-program" => "配送ドライバー 研修",
+      "amazon-delivery-driver-retention-strategies" => "配送ドライバー 定着",
+      "amazon-delivery-cargo" => "Amazon配送 業務委託 請負",
+      "amazon-driver-complete-guide-delivery-hiring" => "Amazon配送ドライバー 採用",
+      "amazon-dsp-driver-cargo" => "Amazon DSP ドライバー不足",
+      "warehouse-hiring-methods-job-agency-placement" => "物流倉庫 人手不足",
+      "restaurant-hiring-methods-job-agency-placement" => "飲食店 人手不足",
+      "english-school-hiring-methods-job-dispatch-agency" => "英会話講師 採用",
+      "hotel-hiring-methods-job-dispatch-agency-outsourcing" => "ホテル 人手不足",
+      "factory-hiring-methods-job-dispatch-foreign-talent" => "工場 人手不足",
+      "foreign-employment-what-and-how-employers" => "外国人雇用",
+      "work-allowed-by-residence-status-for-employers" => "在留資格 働ける仕事",
+      "foreign-worker-labor-dispute-consultation-public-agencies" => "外国人 労務トラブル",
+      "what-is-ikusei-shuro-from-skill-training" => "育成就労とは",
+      "foreign-driver-guide-2026" => "外国人ドライバー 配送"
     }
     # 企業向けに書き直す記事は、記事の対象（中分類）を企業向けにする
     sub_genres = {
@@ -384,7 +451,6 @@ namespace :jwork do
       foreign-employment-status-change-and-renewal
       foreign-employment-coe-from-abroad
       foreign-employment-hello-work-notification
-      foreign-employment-hiring-cautions
       business-manager-status-allowed-activities-vs-hiring
       skilled-labor-status-work-jobs-vs-gijinkoku
       dependent-family-stay-part-time-work-permission
@@ -488,7 +554,6 @@ namespace :jwork do
       foreign-employment-working-conditions
       foreign-employment-coe-from-abroad
       foreign-employment-hello-work-notification
-      foreign-employment-hiring-cautions
       technical-intern-training-work-jobs-plan-scope
       permanent-resident-work-jobs-employers-check
       transition-from-training-to-specific-skills-1-and-partial-transition
