@@ -146,6 +146,7 @@ Rails.application.routes.draw do
   # カスタムサービスジャンル（DB登録）も許可するため、起動時の固定キー一覧ではなくキー形式で制約する。
   # 実在・アクセス可否の判定はコントローラ側（accessible_public_genre? 等）で行う。
   scope ':genre/columns', constraints: { genre: /(?!en$)[a-z0-9_]+/ } do
+    get 'sitemap.xml', to: 'column_sitemaps#show', as: :genre_columns_sitemap, defaults: { format: :xml }
     get '/',    to: 'columns#index', as: :columns_index
     get '/:id', to: 'columns#show',  as: :columns_show
   end
