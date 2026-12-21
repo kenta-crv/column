@@ -1,0 +1,4 @@
+JAPAN Export connects overseas companies that want to source Japanese used cars with Japanese used car dealers who can supply them.
+On JAPAN Export, overseas companies browse the vehicle list, save cars to favorites and send a match request; Japanese dealers who can supply the car then offer to provide it.
+After a dealer makes an offer, both companies negotiate through in-platform messages with automatic translation.
+On JAPAN Export, browsing and favorites are free; match requests and messaging require the Standard plan at USD 699 per month.
