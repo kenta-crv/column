@@ -256,14 +256,14 @@ optimize-delivery-company-labor-costs: driver-shortage-amazon-delivery-reward-sy
 optimization-of-labor-costs-for-delivery-companies: driver-shortage-amazon-delivery-reward-system-review
 optimal-dispatch-staff-allocation: driver-shortage-amazon-delivery-reward-system-review
 visualizing-labor-costs-in-delivery-companies: driver-shortage-amazon-delivery-reward-system-review
-amazon-dsp-recruitment-process-review: amazon-driver-complete-guide-delivery-hiring
-failure-proof-delivery-driver-recruitment-checklist: amazon-driver-complete-guide-delivery-hiring
-common-failures-in-hiring-amazon-delivery-drivers: amazon-driver-complete-guide-delivery-hiring
+amazon-dsp-recruitment-process-review: amazon-delivery-talent-shortage-complete-guide
+failure-proof-delivery-driver-recruitment-checklist: amazon-delivery-talent-shortage-complete-guide
+common-failures-in-hiring-amazon-delivery-drivers: amazon-delivery-talent-shortage-complete-guide
 foreign-worker-retention-amazon-delivery: amazon-delivery-driver-retention-strategies
 foreign-driver-labor-environment: amazon-delivery-driver-retention-strategies
 improving-retention-rate-in-delivery-companies: amazon-delivery-driver-retention-strategies
 foreign-driver-recruitment-legal-considerations: foreign-recruitment-legal-considerations-amazon-delivery
-hiring-foreign-drivers-amazon-delivery: challenges-and-solutions-in-foreign-recruitment-for-amazon-delivery-companies
+hiring-foreign-drivers-amazon-delivery: foreign-recruitment-legal-considerations-amazon-delivery
 merits-demerits-permanent-resident-visa-delivery-industry: amazon-delivery-permanent-resident-visa-system
 warehouse-staffing-agency-posting-placement: warehouse-hiring-methods-job-agency-placement
 warehouse-retention-onboarding: warehouse-hiring-methods-job-agency-placement
@@ -314,7 +314,7 @@ language-school-evening-weekend-teacher-hiring: english-school-hiring-methods-jo
 language-teacher-hiring-dispatch-outsourcing-direct: english-school-hiring-methods-job-dispatch-agency
 language-school-job-posting-no-applicants: english-school-hiring-methods-job-dispatch-agency
 kids-language-school-teacher-hiring: kids-english-teacher-hiring-job-conditions
-english-lesson-outsourcing-scope: language-school-lesson-outsourcing-scope
+english-lesson-outsourcing-scope: english-school-hiring-methods-job-dispatch-agency
 language-school-foreign-teacher-hiring-guide: english-school-foreign-teacher-hiring-guide
 how-to-hire-foreign-workers-in-japan-visa-subsidy-reception-system: foreign-employment-what-and-how-employers
 foreign-national-employment-planning-execution-steps: foreign-employment-what-and-how-employers
@@ -354,14 +354,14 @@ foreign-employment-hiring-cautions: legal-risk-foreign-employee-employment-measu
 foreign-worker-employment-selection-criteria-points: legal-risk-foreign-employee-employment-measures
 # --- J Work：すでに存在しない旧URL（Search Consoleに残っていたもの） ---
 current-situation-and-solutions-for-amazon-delivery-driver-shortage-by-region: amazon-dsp-driver-cargo
-success-stories-foreign-hiring-amazon-delivery: challenges-and-solutions-in-foreign-recruitment-for-amazon-delivery-companies
+success-stories-foreign-hiring-amazon-delivery: foreign-recruitment-legal-considerations-amazon-delivery
 technology-utilization-amazon-delivery: amazon-dsp-driver-cargo
 amazon-delivery-customer-service-initiatives: amazon-dsp-driver-cargo
 how-to-create-cleaning-manual: hotel-hiring-methods-job-dispatch-agency-outsourcing
 community-support-for-amazon-delivery-driver-shortage: amazon-dsp-driver-cargo
-amazon-delivery-foreign-hiring-strategy: challenges-and-solutions-in-foreign-recruitment-for-amazon-delivery-companies
-improving-recruitment-amazon-dsp: amazon-driver-complete-guide-delivery-hiring
-amazon-dsp-recruitment-checklist: amazon-driver-complete-guide-delivery-hiring
+amazon-delivery-foreign-hiring-strategy: foreign-recruitment-legal-considerations-amazon-delivery
+improving-recruitment-amazon-dsp: amazon-delivery-talent-shortage-complete-guide
+amazon-dsp-recruitment-checklist: amazon-delivery-talent-shortage-complete-guide
 cost-quality-balance: amazon-delivery-cargo
 foreign-driver-amazon-delivery-current-situation: foreign-driver-guide-2026
 acceptance-of-foreign-workers-in-delivery-industry: foreign-driver-guide-2026
@@ -375,7 +375,7 @@ customer-satisfaction-delivery-company-retention: amazon-delivery-driver-retenti
 amazon-delivery-strategy: staff-scheduling-amazon-delivery
 foreign-driver-employment-conditions-japan: foreign-driver-employment-contract-guide
 role-of-foreign-drivers-in-amazon-delivery: foreign-driver-guide-2026
-improving-recruitment-amazon-dsp-performance: amazon-driver-complete-guide-delivery-hiring
+improving-recruitment-amazon-dsp-performance: amazon-delivery-talent-shortage-complete-guide
 logistics-efficiency-amazon-delivery-busy-season: staff-scheduling-amazon-delivery
 amazon-delivery-growth-strategy: staff-scheduling-amazon-delivery
 amazon-delivery-training-management: efficient-amazon-delivery-driver-training-program
@@ -488,3 +488,10 @@ genjou-kaihu-reform-chigai: complete-guide-to-restoration-work
 genjokaihu-kouji-sagyou-naiyou: complete-guide-to-restoration-work
 daily-cleaning-explained: daily-cleaning-benefits
 office-cleaning-cost: office-cleaning-productivity
+
+# --- J Work: 内容が重なる5本を統合（2026-12-23） ---
+challenges-and-solutions-in-foreign-recruitment-for-amazon-delivery-companies: foreign-recruitment-legal-considerations-amazon-delivery
+foreign-driver-training-program: efficient-amazon-delivery-driver-training-program
+amazon-driver-complete-guide-delivery-hiring: amazon-delivery-talent-shortage-complete-guide
+warehouse-picking-staff-hiring: warehouse-sorting-hub-picking-packing
+language-school-lesson-outsourcing-scope: english-school-hiring-methods-job-dispatch-agency
