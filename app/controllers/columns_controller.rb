@@ -623,7 +623,16 @@ class ColumnsController < ApplicationController
     target = Column.find_by_param(target_slug)
     return unless target&.publicly_visible?
 
-    redirect_to public_column_show_path(target), status: :moved_permanently
+    redirect_to retired_column_redirect_path(target), status: :moved_permanently
+  end
+
+  # 各サービスのドメイン（j-work.jp など）では記事のURLが /columns/記事 になるため、
+  # drafity.pro 用の /ジャンル/columns/記事 ではなく、そのドメインの形で転送する
+  def retired_column_redirect_path(target)
+    return public_column_show_path(target) if platform_host?
+
+    slug = target.public_code.presence || target.code.presence || target.id
+    Column.normalize_language(target.language).to_s == "en" ? "/en/columns/#{slug}" : "/columns/#{slug}"
   end
 
   def redirect_canonical_public_column!
