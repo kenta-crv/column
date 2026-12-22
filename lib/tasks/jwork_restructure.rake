@@ -8,7 +8,7 @@
 # 日本語の求職者向けAmazonドライバー記事17本と、ひらがな記事30本は触らない（2026-12-22 決定）。
 # 「未払い賃金の相談窓口一覧」「在留資格認定証明書」はクリック実績があるため書き直さない。
 namespace :jwork do
-  desc "J Work記事の整理（企業向け：非公開193本・書き直し89本・新規3本）"
+  desc "J Work記事の整理（企業向け：非公開193本・書き直し44本・新規3本）"
   task restructure: :environment do
     EnvFile.load!
     dry = ENV["DRY_RUN"].present?
@@ -312,12 +312,8 @@ namespace :jwork do
 
     titles = {
       "foreign-driver-guide-2026" => "配送会社の外国人ドライバー活用ガイド｜Amazon・ヤマト・日本郵便・佐川の委託配送",
-      "foreign-worker-harassment-actions" => "外国人従業員へのハラスメント防止｜企業が取るべき対応",
-      "foreign-worker-labor-dispute-consultation-public-agencies" => "外国人従業員の労務トラブル対応｜未払い・ハラスメントと公的窓口",
       "improving-japanese-skills-for-foreign-delivery-personnel" => "外国人ドライバーの日本語力｜住所の漢字を読むために配送会社が確認すること",
-      "foreign-employment-onboarding" => "外国人雇用の受け入れ｜入社後に企業が整えること（住民登録・保険・口座の支援）",
-      "english-school-hiring-methods-job-dispatch-agency" => "英会話スクール・語学教室の人手不足を解消する採用方法｜求人・派遣・人材紹介・業務委託を比較",
-      "legal-risk-foreign-employee-employment-measures" => "外国人を雇うときの注意点と法的リスク｜在留カードの確認と不法就労を防ぐ対策"
+      "english-school-hiring-methods-job-dispatch-agency" => "英会話スクール・語学教室の人手不足を解消する採用方法｜求人・派遣・人材紹介・業務委託を比較"
     }
     keywords = {
       "foreign-employment-onboarding" => "外国人雇用 受け入れ",
@@ -412,9 +408,6 @@ namespace :jwork do
     }
     # 企業向けに書き直す記事は、記事の対象（中分類）を企業向けにする
     sub_genres = {
-      "foreign-worker-harassment-actions" => "foreign_hiring",
-      "foreign-worker-labor-dispute-consultation-public-agencies" => "foreign_hiring",
-      "foreign-employment-onboarding" => "foreign_hiring",
       "improving-japanese-skills-for-foreign-delivery-personnel" => "delivery_partner"
     }
     new_articles = [
@@ -517,50 +510,18 @@ namespace :jwork do
       amazon-delivery-talent-shortage-complete-guide
       foreign-driver-guide-2026
     ]
+    rewrite_pillars = %w[
+      warehouse-hiring-methods-job-agency-placement
+      restaurant-hiring-methods-job-agency-placement
+      english-school-hiring-methods-job-dispatch-agency
+      hotel-hiring-methods-job-dispatch-agency-outsourcing
+      factory-hiring-methods-job-dispatch-foreign-talent
+      amazon-delivery-talent-shortage-complete-guide
+      foreign-driver-guide-2026
+    ]
 
-    # 書き直すのは、企業の担当者が実際に検索する疑問に答える記事と親記事（2026-12-22 了承）
+    # 書き直すのは、配送会社向けの記事・職種別の記事とその親記事だけ。在留資格・制度の記事は書き直さない（2026-12-22 決定）
     rewrite_children = %w[
-      foreign-employment-onboarding
-      foreign-employment-sole-proprietor
-      foreign-employment-working-conditions
-      foreign-employment-status-change-and-renewal
-      foreign-employment-hello-work-notification
-      business-manager-status-allowed-activities-vs-hiring
-      skilled-labor-status-work-jobs-vs-gijinkoku
-      dependent-family-stay-part-time-work-permission
-      technical-intern-training-work-jobs-plan-scope
-      specified-skilled-worker-work-jobs-field-scope
-      spouse-of-permanent-resident-work-jobs-employers
-      long-term-resident-teijusha-work-jobs-employers
-      permanent-resident-work-jobs-employers-check
-      japanese-requirements-for-training-and-employment-level-at-entry-and-course
-      transition-from-training-to-specific-skills-1-and-partial-transition
-      training-and-practice-qualification-target-fields-council-membership-and-occupat
-      japanese-spouse-visa-employment-checkpoints
-      employment-of-foreign-nationals-with-refugee-visa-status-check-work-eligibility
-      tokutei-katsudo-visa-types-identification-employment-cases
-      tokutei-gino-2-visa-overview-differences-update-family-accompaniment-employers
-      study-visa-work-permitted-28-hours-qualification-status-companies-notice
-      gijutsu-jinbun-kokusai-business-visa-requirements-job-description
-      foreign-worker-employment-subsidy-comparison-selection-guide
-      foreign-worker-employment-documents-procedures-list
-      legal-risk-foreign-employee-employment-measures
-      benefits-and-drawbacks-of-employing-foreign-nationals
-      ikusei-shuro-acceptance-procedures
-      tokutei-gino-hiring-criteria
-      tokutei-gino-retention-support-duty
-      tokutei-gino-ikusei-shuro-cost
-      ikusei-shuro-staff-roles-acceptance
-      ikusei-shuro-plan-certification
-      ikusei-shuro-tenseki-job-change
-      registered-support-org-vs-kanri-shien
-      skill-training-to-tokutei-gino-transfer
-      tokutei-gino-acceptance-procedures-order
-      kanri-dantai-vs-kanri-shien-kikan
-      skill-training-to-ikusei-shuro-transition
-      tokutei-gino-1go-vs-ikusei-shuro
-      skill-training-until-when-transition
-      foreign-worker-harassment-actions
       amazon-delivery-permanent-resident-visa-system
       foreign-recruitment-legal-considerations-amazon-delivery
       challenges-and-solutions-in-foreign-recruitment-for-amazon-delivery-companies
@@ -731,7 +692,7 @@ namespace :jwork do
     end
 
     # --- 6. 書き直し（子記事 → 親記事の順。80点未満は元の本文のまま） ---
-    rewrite = rewrite_children + keep_pillars
+    rewrite = rewrite_children + rewrite_pillars
     if (from = ENV["REWRITE_FROM"]).present? && (i = rewrite.index(from))
       rewrite = rewrite[i..]
     end
