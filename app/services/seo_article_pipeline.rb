@@ -432,12 +432,13 @@ class SeoArticlePipeline
     end
 
     # 語句の連結（例:「AI記事生成の失敗原因SEO記事ピラー記事クラスター記事」）を探す
+    # 「自販機の設置費用」「自販機の補充頻度」のような3語までの普通の言い回しは対象にしない
     def keyword_run_ons(body, tag_words)
       return [] if tag_words.blank?
 
       alternation = tag_words.sort_by { |w| -w.length }.map { |w| Regexp.escape(w) }.join("|")
       plain = body.to_s.gsub(/\[([^\]]*)\]\([^)]*\)/, "\\1")
-      plain.scan(/(?:#{alternation})(?:の)?(?:#{alternation}){2,}/).uniq.first(5)
+      plain.scan(/(?:#{alternation})(?:の)?(?:#{alternation}){3,}/).uniq.first(5)
     end
 
     # 「AI記事生成 失敗 AI記事 上位表示されない」のように、短い語句を空白で4つ以上並べただけの文字列（「」の中や1行まるごと）。
@@ -532,9 +533,12 @@ class SeoArticlePipeline
           id: "F#{i + 1}",
           fact: f["fact"].to_s.strip.truncate(300),
           source_title: f["source_title"].to_s.strip.presence || host_of(url),
-          source_url: url
+          source_url: url,
+          kind: f["kind"].to_s.strip.downcase,
+          claimed_date: f["published_at"].to_s.strip
         }
-      end.first(12)
+      end.first(16)
+      facts = drop_outdated_facts(facts, source_min_year(market_notes(genre, column), column.prompt), column).first(12)
 
       {
         main_keyword: data["main_keyword"].to_s.strip.presence,
@@ -558,7 +562,115 @@ class SeoArticlePipeline
       empty_research
     end
 
+    # ジャンルの「最新の前提」に「2025年以降に公開」のように書かれていれば、その年を出典の下限にする（書かれていないジャンルは従来どおり）
+    # 物価の影響が大きい記事は、記事ごとの指示に「2026年以降に公開」と書けば、その記事だけ新しい方の年になる
+    def source_min_year(*texts)
+      texts.filter_map { |t| t.to_s[/(20\d{2})年以降に公開/, 1]&.to_i }.max
+    end
+
+    # 下限の年より古い出典と、時期の分からない出典の市場・金額の事実を外す。法令・規格は最新の版を使う前提で残す
+    def drop_outdated_facts(facts, min_year, column = nil)
+      return facts if min_year.nil? || facts.empty?
+
+      dated = facts.map { |f| Thread.new { f.merge(source_date: source_date_for(f)) } }.map(&:value)
+      kept, dropped = dated.partition { |f| fresh_fact?(f, min_year) }
+      dropped.each do |f|
+        Rails.logger.info("[SeoArticlePipeline] fact dropped (#{f[:source_date] || "日付不明"}) #{f[:source_url]} column_id=#{column&.id}")
+      end
+      kept
+    end
+
+    # 台数・金額・割合など、時期によって変わる数値
+    TIME_SENSITIVE_NUMBER = /[0-9０-９][0-9０-９,，.．]*\s*(?:万|億|兆)?\s*(?:円|台|本|件|%|％|割|社)/
+    # 数値がなくても、時期によって変わる話題
+    TIME_SENSITIVE_TOPIC = /設置(?:費|条件|基準|にかかる)|契約|撤去|撤退|譲渡|電気代|料金|価格|値上げ|値下げ|相場/
+    # 金額
+    PRICE_NUMBER = /[0-9０-９][0-9０-９,，.．]*\s*(?:万|億|兆)?\s*円/
+
+    def fresh_fact?(fact, min_year)
+      text = fact[:fact].to_s
+      return true if fact[:kind] == "law"
+      # メーカーの製品仕様（寸法・重さ・収容本数・消費電力量）は、公式ページに日付がないことが多いので日付を問わない。金額を含むものは除く
+      return true if fact[:kind] == "spec" && !text.match?(PRICE_NUMBER)
+
+      time_sensitive = fact[:kind] == "market" || text.match?(TIME_SENSITIVE_NUMBER) || text.match?(TIME_SENSITIVE_TOPIC)
+      # 新しいページでも、古い年の数値だけの事実は今の状況として使わない
+      years = text.scan(/(20\d{2})年/).flatten.map(&:to_i)
+      return false if time_sensitive && years.any? && years.max < min_year
+      return fact[:source_date][0, 4].to_i >= min_year if fact[:source_date].present?
+
+      !time_sensitive
+    end
+
+    # 出典ページの公開日・更新日（"2025-09" の形）。ページを開けなかったときだけ、調査で書かれた日付を使う
+    def source_date_for(fact)
+      body = fetch_source_body(fact[:source_url])
+      return page_date(body, fact[:source_url]) if body
+
+      claimed = fact[:claimed_date].to_s[/\A20\d{2}(?:-\d{2})?/]
+      claimed.presence || url_date(fact[:source_url])
+    end
+
+    def fetch_source_body(url, redirects: 2)
+      uri = URI.parse(url)
+      return nil unless uri.is_a?(URI::HTTP)
+
+      res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 8, read_timeout: 12) do |http|
+        req = Net::HTTP::Get.new(uri)
+        req["User-Agent"] = PAGE_USER_AGENT
+        req["Accept-Language"] = "ja,en;q=0.8"
+        http.request(req)
+      end
+      if res.is_a?(Net::HTTPRedirection) && redirects.positive? && res["location"].present?
+        return fetch_source_body(URI.join(url, res["location"]).to_s, redirects: redirects - 1)
+      end
+      return nil unless res.is_a?(Net::HTTPSuccess)
+
+      raw = res.body.to_s.byteslice(0, 3_000_000).b
+      charset = (res["content-type"].to_s.b + raw.byteslice(0, 2000))[/charset=["']?\s*(shift_jis|x-sjis|euc-jp)/i, 1]
+      return raw.force_encoding("UTF-8").scrub if charset.nil?
+
+      raw.encode("UTF-8", charset.match?(/euc/i) ? "EUC-JP" : "Windows-31J", invalid: :replace, undef: :replace)
+    rescue StandardError => e
+      Rails.logger.info("[SeoArticlePipeline] source fetch skipped #{url}: #{e.class}")
+      nil
+    end
+
+    # 更新日・公開日を、信頼できる順（ページの管理情報 → 「更新日」などの表記 → URL）に探し、見つかった中で一番新しいものを返す
+    def page_date(body, url)
+      if body.start_with?("%PDF")
+        dates = body.scan(%r{/(?:ModDate|CreationDate)\s*\(D:(20\d{2})(\d{2})})
+        return format_date(dates) || url_date(url)
+      end
+
+      meta = body.scan(/"date(?:Modified|Published)"\s*:\s*"(20\d{2})-(\d{2})/)
+      Nokogiri::HTML(body).css("meta").each do |m|
+        name = (m["property"] || m["name"] || m["itemprop"]).to_s.downcase
+        next unless name.match?(/modified|published|updated|pubdate|\Adate\z|dcterms/)
+
+        found = m["content"].to_s.match(%r{(20\d{2})[-/](\d{1,2})})
+        meta << [found[1], found[2]] if found
+      end
+      return format_date(meta) if meta.any?
+
+      text = Nokogiri::HTML(body).tap { |d| d.css("script, style").remove }.text.gsub(/[[:space:]]+/, " ")
+      labeled = text.scan(%r{(?:公開日?|更新日?|掲載日?|発行日?|発表日?|作成日?|最終更新)[^0-9]{0,8}(20\d{2})\s*[年./-]\s*(\d{1,2})})
+      labeled += text.scan(/(20\d{2})\s*年\s*(\d{1,2})\s*月(?:\s*\d{1,2}\s*日)?\s*(?:更新|公開|現在|時点|改訂|発行)/)
+      format_date(labeled) || url_date(url)
+    end
+
+    def url_date(url)
+      found = url.to_s.match(%r{(20[12]\d)[/_-]?(0[1-9]|1[0-2])(?:[/_-]|\d{2}(?!\d))})
+      found && "#{found[1]}-#{found[2]}"
+    end
+
+    def format_date(pairs)
+      limit = Time.current.strftime("%Y-%m")
+      pairs.map { |y, m| format("%s-%02d", y, m.to_i) }.select { |d| d <= limit && d[5, 2].to_i.between?(1, 12) }.max
+    end
+
     def research_prompt(column, genre, context, lang)
+      min_year = source_min_year(market_notes(genre, column), column.prompt)
       language_line = lang == :en ? "English-language search results (global)" : "日本語の検索結果（日本のGoogle）"
       <<~PROMPT
         あなたはSEO編集部のリサーチ担当です。web_searchで#{language_line}を調べ、最後にJSONだけを返してください。
@@ -576,10 +688,13 @@ class SeoArticlePipeline
         【最新の前提（運営者が把握している現在の状況。記事の前提・冒頭・表・見出しをこの状況に合わせる。これと食い違う選択肢を、今も一般的に使えるもののように書かない。公式サイトなどの案内に食い違う内容があっても、使う場合は「現在は限られる」と状況を添える）】
         #{market_notes(genre, column).presence || "（なし）"}
 
+        【この記事への指示（ここで求められている数値・比較・会社名の事実を優先して集める。URLが書かれていれば、そのページを開いて内容を確かめ、事実に入れる）】
+        #{column.prompt.presence || "なし"}
+
         【手順】
         1. タイトルから、読者が実際に検索する語句（メインキーワード）を1つ決める。指定キーワードがあればそれを使う
         2. その語句で検索し、上位ページが答えている疑問、共通する見出し、上位ページに足りない情報を整理する
-        3. 記事に使える事実（定義・制度・法令・公式の数値・料金の公表値・手順など）を出典URL付きで5〜10件集める。費用・相場が問われるテーマでは、具体的な金額の目安を必ず含める
+        3. 記事に使える事実（定義・制度・法令・公式の数値・料金の公表値・手順など）を出典URL付きで#{min_year ? "8〜14" : "5〜10"}件集める。費用・相場が問われるテーマでは、具体的な金額の目安を必ず含める
            - source_title には発行元（組織名）を必ず含める
 #{lang == :en ? "           - source_title は英語で書く。日本語のページは、組織名とページ名を英語に訳して書く（日本語・『』・全角かっこを使わない）\n" : ""}           - 記事テーマそのものについての事実を集める。テーマより広い対象（例: 海外SEOの記事で国内SEO全般の費用）の数値を使う場合は、fact の文中に対象を明記する
            - 官公庁、業界団体、公式ドキュメント、一次調査を優先する
@@ -588,7 +703,7 @@ class SeoArticlePipeline
            - 指針・ガイドラインは、対象（行政機関向け・特定の業種向けなど）と位置付け（案・努力義務・推奨など）を fact の文中に書く
            - 公開年・更新年が分かる場合は fact の文中に書く（例:「2023年の公式ブログでは」）。後の発表で統合・廃止された仕組みは、その事実も確認できれば書く
            - ページで確認できない内容、推測、古い年度の数値を最新のように書くことは禁止
-#{lang == :en ? "           - タイトルと指定キーワードに、読者が輸入する先の国・地域の名前が無い場合（「from Japan」の日本は輸入先ではない）、特定の輸入国（米国など）の制度・税・手数料・保証金の事実を集めない（定義や一般的な手順の事実は、国の制度に触れない形で集める）。国を問わず使える手順と、タイトルにある国の制度の事実を集める\n" : ""}        4. 出典URLは実際に開いたページのURLをそのまま書く
+#{min_year ? "           - #{min_year}年以降に公開または更新された資料を使う。検索語に「#{Time.current.year}年」「最新」を加えて探す。#{min_year - 1}年以前の資料と、改訂前の版は使わない（同じ資料の新しい版を探す）\n" : ""}#{lang == :en ? "           - タイトルと指定キーワードに、読者が輸入する先の国・地域の名前が無い場合（「from Japan」の日本は輸入先ではない）、特定の輸入国（米国など）の制度・税・手数料・保証金の事実を集めない（定義や一般的な手順の事実は、国の制度に触れない形で集める）。国を問わず使える手順と、タイトルにある国の制度の事実を集める\n" : ""}        4. 出典URLは実際に開いたページのURLをそのまま書く
         5. メインキーワードの検索結果で上位に表示されたページ（広告・動画・SNSを除く記事ページ）を、表示順に最大8件 top_results に入れる
 
         【出力（JSONのみ）】
@@ -600,7 +715,7 @@ class SeoArticlePipeline
           "competitor_patterns": ["上位ページに共通する内容"],
           "content_gaps": ["上位ページに足りない、または浅い内容"],
           "facts": [
-            { "fact": "事実（数値・年・条件を含めて1〜2文）", "source_title": "ページ名・発行元", "source_url": "https://..." }
+            { "fact": "事実（数値・年・条件を含めて1〜2文）", "source_title": "ページ名・発行元", "source_url": "https://...", "published_at": "ページに書かれた公開日か更新日（YYYY-MM。書かれていなければ空）", "kind": "market（台数・撤去・設置の条件・費用・価格・会社の動き）/ law（法令・規格・公的な手続き）/ spec（メーカーの公式ページにある製品の寸法・重さ・収容本数・消費電力量）/ general（それ以外）" }
           ],
           "top_results": [ { "title": "ページタイトル", "url": "https://..." } ]
         }
@@ -1640,7 +1755,7 @@ class SeoArticlePipeline
     def facts_block(facts)
       return "（なし。数値・統計・制度名は書かない）" if facts.blank?
 
-      facts.map { |f| "#{f[:id]}: #{f[:fact]}（出典: #{f[:source_title]}）" }.join("\n")
+      facts.map { |f| "#{f[:id]}: #{f[:fact]}（出典: #{f[:source_title]}#{"、#{f[:source_date]}公開・更新" if f[:source_date].present?}）" }.join("\n")
     end
 
     def bullet(items)

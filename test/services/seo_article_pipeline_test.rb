@@ -97,4 +97,37 @@ class SeoArticlePipelineTest < ActiveSupport::TestCase
     tags = SeoArticlePipeline.keyword_tag_words(column, [])
     assert_empty SeoArticlePipeline.keyword_run_ons("ピラー記事とクラスター記事の役割を分け、SEO記事を整理します。", tags)
   end
+
+  test "ordinary three word phrases are not treated as keyword stuffing" do
+    tags = %w[自販機 設置 費用 補充 頻度]
+    assert_empty SeoArticlePipeline.keyword_run_ons("自販機の設置費用と、自販機の補充頻度を説明します。", tags)
+  end
+
+  test "source year limit comes from the genre notes and the article prompt" do
+    assert_nil SeoArticlePipeline.source_min_year("普通の前提", nil)
+    assert_equal 2025, SeoArticlePipeline.source_min_year("2025年以降に公開または更新された資料だけ", nil)
+    assert_equal 2026, SeoArticlePipeline.source_min_year("2025年以降に公開", "価格は2026年以降に公開された資料だけ")
+  end
+
+  test "old or undated market facts are dropped but current laws stay" do
+    fresh = ->(h) { SeoArticlePipeline.fresh_fact?({ fact: "説明", kind: "general", source_date: nil }.merge(h), 2025) }
+    assert fresh.call(kind: "market", fact: "約195万台", source_date: "2026-11")
+    refute fresh.call(kind: "market", fact: "約247万台", source_date: "2024-04")
+    refute fresh.call(kind: "market", fact: "設置費用の目安")
+    refute fresh.call(fact: "電気代は月2,000円")
+    refute fresh.call(fact: "2020年の台数は200万台", source_date: "2026-01")
+    assert fresh.call(kind: "law", fact: "1996年の規格", source_date: "1996-01")
+    assert fresh.call(fact: "補充の手順の説明")
+    refute fresh.call(fact: "設置費用は一切かからない")
+    assert fresh.call(kind: "spec", fact: "幅1161mm、収容本数は500本")
+    refute fresh.call(kind: "spec", fact: "本体価格は80万円")
+  end
+
+  test "page date is read from metadata, labels, pdf and url" do
+    assert_equal "2025-09", SeoArticlePipeline.page_date('<script type="application/ld+json">{"datePublished":"2023-01-05","dateModified":"2025-09-17"}</script>', "https://a.jp/")
+    assert_equal "2026-03", SeoArticlePipeline.page_date("<p>最終更新日：2026年3月2日</p>", "https://a.jp/")
+    assert_equal "2024-04", SeoArticlePipeline.page_date("<p>本文</p>", "https://a.jp/2024/04/x")
+    assert_equal "2025-11", SeoArticlePipeline.page_date("%PDF-1.4 /CreationDate (D:20251104)", "https://a.jp/x.pdf")
+    assert_nil SeoArticlePipeline.page_date("<p>本文</p>", "https://a.jp/")
+  end
 end
