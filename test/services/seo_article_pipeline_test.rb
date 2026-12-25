@@ -130,4 +130,17 @@ class SeoArticlePipelineTest < ActiveSupport::TestCase
     assert_equal "2025-11", SeoArticlePipeline.page_date("%PDF-1.4 /CreationDate (D:20251104)", "https://a.jp/x.pdf")
     assert_nil SeoArticlePipeline.page_date("<p>本文</p>", "https://a.jp/")
   end
+
+  test "facts given in the article prompt are always kept and numbered first" do
+    prompt = "読者は設置先。\n・台数は2025年末に約195万台（[現代ビジネス](https://gendai.media/articles/-/172652)、飲料総研の調べ）\n・出典なしの話\nこの動きを書く。"
+    column = Struct.new(:prompt).new(prompt)
+    facts = SeoArticlePipeline.with_prompt_facts(column, [{ id: "F1", fact: "別の事実", source_title: "A", source_url: "https://a.jp/" }])
+    assert_equal %w[F1 F2], facts.map { |f| f[:id] }
+    assert_equal "台数は2025年末に約195万台（飲料総研の調べ）", facts.first[:fact]
+    assert_equal "https://gendai.media/articles/-/172652", facts.first[:source_url]
+    assert_includes SeoArticlePipeline.facts_block(facts).lines.first, "※必ず使う"
+    refute_includes SeoArticlePipeline.facts_block(facts).lines.last, "※必ず使う"
+    assert_equal "読者は設置先。\n・出典なしの話\nこの動きを書く。", SeoArticlePipeline.research_instructions(prompt)
+    assert_empty SeoArticlePipeline.with_prompt_facts(Struct.new(:prompt).new(nil), [])
+  end
 end

@@ -150,6 +150,7 @@ class SeoArticlePipeline
 
       ensure_not_cancelled!(column)
       research = web_research? ? research(column, genre, context, lang) : empty_research
+      research[:facts] = with_prompt_facts(column, research[:facts])
       research[:competitors] = competitor_pages(research[:top_results], column, genre)
       research[:market_notes] = market_notes(genre, column)
       assign_research_keyword(column, research[:main_keyword])
@@ -568,12 +569,39 @@ class SeoArticlePipeline
       texts.filter_map { |t| t.to_s[/(20\d{2})年以降に公開/, 1]&.to_i }.max
     end
 
+    # 記事の指示に「・事実（[出典名](URL)）」の形で書かれた事実は、調査で見つかったかどうかに関係なく、必ず使える事実に入れる
+    def with_prompt_facts(column, facts)
+      given = prompt_facts(column.prompt)
+      return facts if given.empty?
+
+      (given + Array(facts)).each_with_index.map { |f, i| f.merge(id: "F#{i + 1}") }
+    end
+
+    # 調査に渡す指示。確認済みの事実の行を渡すと、同じ数値に別の出典を付けて返すことがあるため除く
+    def research_instructions(prompt)
+      prompt.to_s.lines.reject { |line| prompt_facts(line).any? }.join.strip
+    end
+
+    def prompt_facts(prompt)
+      prompt.to_s.lines.filter_map do |line|
+        next unless line.strip.start_with?("・")
+
+        title, url = line.match(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/)&.captures
+        next if url.blank?
+
+        text = line.strip.delete_prefix("・").gsub(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/, "").gsub(/[（(][、,\s]*[）)]/, "").gsub(/（、/, "（").strip
+        next if text.blank?
+
+        { fact: text, source_title: title.strip, source_url: url, kind: "given", required: true }
+      end
+    end
+
     # 下限の年より古い出典と、時期の分からない出典の市場・金額の事実を外す。法令・規格は最新の版を使う前提で残す
     def drop_outdated_facts(facts, min_year, column = nil)
       return facts if min_year.nil? || facts.empty?
 
       dated = facts.map { |f| Thread.new { f.merge(source_date: source_date_for(f)) } }.map(&:value)
-      kept, dropped = dated.partition { |f| fresh_fact?(f, min_year) }
+      kept, dropped = dated.partition { |f| f[:source_date] != "削除済み" && fresh_fact?(f, min_year) }
       dropped.each do |f|
         Rails.logger.info("[SeoArticlePipeline] fact dropped (#{f[:source_date] || "日付不明"}) #{f[:source_url]} column_id=#{column&.id}")
       end
@@ -605,6 +633,7 @@ class SeoArticlePipeline
     # 出典ページの公開日・更新日（"2025-09" の形）。ページを開けなかったときだけ、調査で書かれた日付を使う
     def source_date_for(fact)
       body = fetch_source_body(fact[:source_url])
+      return "削除済み" if body == :gone
       return page_date(body, fact[:source_url]) if body
 
       claimed = fact[:claimed_date].to_s[/\A20\d{2}(?:-\d{2})?/]
@@ -624,6 +653,7 @@ class SeoArticlePipeline
       if res.is_a?(Net::HTTPRedirection) && redirects.positive? && res["location"].present?
         return fetch_source_body(URI.join(url, res["location"]).to_s, redirects: redirects - 1)
       end
+      return :gone if %w[404 410].include?(res.code.to_s)
       return nil unless res.is_a?(Net::HTTPSuccess)
 
       raw = res.body.to_s.byteslice(0, 3_000_000).b
@@ -688,8 +718,8 @@ class SeoArticlePipeline
         【最新の前提（運営者が把握している現在の状況。記事の前提・冒頭・表・見出しをこの状況に合わせる。これと食い違う選択肢を、今も一般的に使えるもののように書かない。公式サイトなどの案内に食い違う内容があっても、使う場合は「現在は限られる」と状況を添える）】
         #{market_notes(genre, column).presence || "（なし）"}
 
-        【この記事への指示（ここで求められている数値・比較・会社名の事実を優先して集める。URLが書かれていれば、そのページを開いて内容を確かめ、事実に入れる）】
-        #{column.prompt.presence || "なし"}
+        【この記事への指示（ここで求められている数値・比較・会社名の事実を優先して集める）】
+        #{research_instructions(column.prompt).presence || "なし"}
 
         【手順】
         1. タイトルから、読者が実際に検索する語句（メインキーワード）を1つ決める。指定キーワードがあればそれを使う
@@ -781,6 +811,10 @@ class SeoArticlePipeline
       nil
     end
 
+    def today
+      Time.current.strftime("%Y年%-m月%-d日")
+    end
+
     def brief_prompt(column, type, genre, context, research, lang, range, insights = [])
       unit = lang == :en ? "語（words）" : "文字"
       h2_range = type == "pillar" ? "5〜7" : "3〜5"
@@ -842,6 +876,8 @@ class SeoArticlePipeline
         - 業界構造や一般論の解説だけのH2は作らない
         - 自社だけが持つ情報が3件以上あり記事テーマに関係する場合は、それを主役にしたH2を1つ設ける（例:「実際に記事を見直して分かったこと」）。見出しに会社名は入れない。このH2は実績の一覧表にせず、H3ごとに別々の情報を1つ以上 insights に割り当て、その数値・事実と、そこから読者が取るべき判断（読者への提案として。運営者が実施したことにはしない）をセットで書く。他のH2に割り当てた情報はここで繰り返さない（どの情報も、どこか1つのH2では必ず使う）
         - 各H2の example に、本文に入れる具体物を1つ決める（記入例・言い換え前後の文例・判断表・確認項目・手順など）。実在の事例として書けないものは「例」として示す
+        - 「※必ず使う」が付いた事実は、すべてどれか1つのH2の facts に入れる
+        - 今日は#{today}。この日より前に済んだことを、これからの予定のように書かない
         - 各H2に使う事実のIDを facts に入れる（無ければ空配列）。その見出しの答えを直接支える事実だけを入れ、関係の薄い事実を埋め合わせで入れない。同じ事実を複数のH2に割り当てない
         - 各H2のH3は0〜3個。H3が無くても答えられる見出しには付けない
         - format が table のH2では、表の各行をH3で説明し直さない。H3を付けるなら、表に無い判断・手順・注意点に限る
@@ -959,6 +995,8 @@ class SeoArticlePipeline
         - #{lang == :en ? "メインキーワードは検索語句の形（例: import car from japan to kenya）のまま文中に書かず、冠詞・前置詞・大文字を整えた自然な英語（例: import a car from Japan to Kenya）にして使う" : "メインキーワードは「海外SEO 始め方」のような検索語句の形（語句の間の空白）のまま文中に書かず、「海外SEOの始め方」のように自然な日本語にして使う"}
         - 冒頭の結論文には、使える事実に書かれた内容を使う場合だけIDを付ける
         - 形式が table の見出しにはMarkdown表を1つ（ヘッダー直下に |---| 行、列数をそろえる）、checklist は「- [ ] 」、steps は番号付きリストを入れ、前後に説明文を書く
+        - 今日は#{today}。この日より前に済んだことを、これからの予定（「〜されます」「〜の予定です」）のように書かない
+        - 使える事実のうち「※必ず使う」が付いたものは、数値と時期を変えずに必ず本文に入れる（この印と、指示の文そのものは本文に書かない）
         - 使える事実を使った文の末尾には [F1] のようにIDを付ける。同じ段落で同じIDは1回だけ付ける。IDの無い数値は書かない。数値が無い部分は「〜によって変わる」と条件で説明する
         - 官公庁・公式ドキュメント以外（企業ブログ・調査会社など）の数値は、一般的な事実として断定せず「〇〇（発行元）の解説では〜」のように発行元を示して書く
         - 事実の対象が記事テーマより広い場合（例: SEO全般の相場）は、文中でその対象を明記し、テーマそのものの数値のように書かない
@@ -1755,7 +1793,7 @@ class SeoArticlePipeline
     def facts_block(facts)
       return "（なし。数値・統計・制度名は書かない）" if facts.blank?
 
-      facts.map { |f| "#{f[:id]}: #{f[:fact]}（出典: #{f[:source_title]}#{"、#{f[:source_date]}公開・更新" if f[:source_date].present?}）" }.join("\n")
+      facts.map { |f| "#{f[:id]}: #{f[:fact]}（出典: #{f[:source_title]}#{"、#{f[:source_date]}公開・更新" if f[:source_date].present?}）#{"※必ず使う" if f[:required]}" }.join("\n")
     end
 
     def bullet(items)
