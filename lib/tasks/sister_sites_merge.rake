@@ -45,7 +45,21 @@ namespace :sister_sites do
 
     targets = pairs.to_h { |_, from, to| [columns[from].id, columns[to]] }
     retiring = pairs.map { |_, from, _| columns[from] }
-    children = Column.where(parent_id: targets.keys).where.not(id: targets.keys).to_a
+    # 以前の統合で転送済みになった記事を親にしたままの記事も、残す記事へ付け替える
+    all_keys = genres.values.flat_map { |g| GenreRegistry.equivalent_keys(g).map(&:to_s) }.uniq
+    published = Column.where(genre: all_keys).where.not(id: targets.keys).to_a.select(&:published?)
+    published.map(&:parent_id).compact.uniq.each do |parent_id|
+      next if targets.key?(parent_id)
+
+      parent = Column.find_by(id: parent_id)
+      slug = parent && ColumnRedirects.target_for(parent.code)
+      next if slug.blank?
+
+      to = Column.find_by(code: slug) || Column.find_by_param(slug)
+      abort("[sister_sites] 中止: 親記事の転送先が見つからないか非公開です: #{parent.code} → #{slug}") unless to&.published?
+      targets[parent_id] = to
+    end
+    children = published.select { |c| targets.key?(c.parent_id) }
 
     unless dry || File.exist?(backup_path.call)
       rows = (retiring + children).uniq.map do |c|
@@ -70,7 +84,11 @@ namespace :sister_sites do
       end
       current.id == column.id ? nil : current
     end
-    children.map { |c| [c, parent_after.call(c)] }.each do |c, parent|
+    plan = children.map { |c| [c, parent_after.call(c)] }
+    wrong = plan.select { |_, parent| parent && (!parent.published? || targets.key?(parent.id) || ColumnRedirects.target_for(parent.code)) }
+    abort("[sister_sites] 中止: 公開されない記事が親になります:\n#{wrong.map { |c, parent| "#{c.code} → #{parent.code}" }.join("\n")}") if wrong.any?
+
+    plan.each do |c, parent|
       log.call("親の付け替え: #{c.code} → #{parent ? parent.code : '親なし（親記事にする）'}")
       next if dry
 
