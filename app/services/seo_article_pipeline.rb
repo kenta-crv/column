@@ -100,6 +100,23 @@ class SeoArticlePipeline
       value.clamp(0, 8)
     end
 
+    # 今ある本文を、書き直さずに採点だけする。基準は既存記事の書き直し（strict）と同じ。本文は変えない
+    def evaluate_existing!(column)
+      raise ColumnBodyGenerator::EmptyOutputError, "本文がありません" if column.body.blank?
+
+      lang = GptGenerationLocale.english? ? :en : :ja
+      genre = resolve_genre(column, lang)
+      type = column.article_type.to_s == "pillar" ? "pillar" : "child"
+      brief = { "keyword" => target_keyword_for(column), "market_notes" => market_notes(genre, column) }
+      tag_words = keyword_tag_words(column, related_articles(column, type))
+      evaluation = strict_evaluate(column, column.body, brief, original_insights(genre, column))
+      evaluation = apply_mechanical_checks(evaluation, column.body, tag_words, vocab: keyword_vocab(column, brief, genre, tag_words))
+      raise ColumnBodyGenerator::EmptyOutputError, "採点の結果を受け取れませんでした" if evaluation.nil?
+
+      column.update_columns(quality_score: evaluation[:overall_score], evaluation_metrics: evaluation[:metrics])
+      evaluation
+    end
+
     def strict_min_score
       ENV.fetch("ARTICLE_STRICT_MIN_SCORE", "80").to_f
     end

@@ -210,6 +210,19 @@ class ColumnsController < ApplicationController
         notice: "#{rewrite_ids.size}件の本文の書き直しを開始しました（今の本文は、新しい本文ができるまで公開されたままです）"
       )
 
+    when "evaluate_bulk"
+      return redirect_to(delete_bulk_fallback_path, alert: "採点は管理者のみ実行できます") unless acting_as_admin?
+
+      evaluate_ids = scope.merge(Column.with_generated_body).pluck(:id)
+      return redirect_to(delete_bulk_fallback_path, alert: "本文のある記事が選択されていません") if evaluate_ids.blank?
+
+      spawn_sequential_evaluation!(evaluate_ids)
+      Rails.logger.info("[BulkEvaluate] started #{evaluate_ids.size} columns (ids=#{evaluate_ids.join(',')})")
+      return redirect_to(
+        delete_bulk_fallback_path,
+        notice: "#{evaluate_ids.size}件の採点を開始しました（本文は変わりません。点数は終わった記事からAIスコア欄に出ます）"
+      )
+
     when "delete_bulk"
       deleted_count = scope.delete_all
       return redirect_to(delete_bulk_fallback_path, notice: "#{deleted_count}件を削除しました")
@@ -871,6 +884,43 @@ class ColumnsController < ApplicationController
       end
     rescue => e
       Rails.logger.error("[BulkRewrite] thread error #{e.class}: #{e.message}")
+    end
+  end
+
+  # 今ある本文を採点だけする（本文は変えない）。採点できなかった記事は、前の点数のまま次へ進む
+  def spawn_sequential_evaluation!(column_ids)
+    ids = Array(column_ids).map(&:to_i).uniq
+    return if ids.blank?
+
+    Thread.new do
+      Rails.application.executor.wrap do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ids.each do |column_id|
+            column = Column.find_by(id: column_id)
+            next if column.nil?
+
+            begin
+              evaluation = GptGenerationLocale.with_language(column) { SeoArticlePipeline.evaluate_existing!(column) }
+              GenerationChannelBroadcaster.broadcast(
+                status: "evaluated",
+                column_id: column.id,
+                quality_score: evaluation[:overall_score],
+                evaluation_metrics: evaluation[:metrics]
+              )
+              Rails.logger.info("[BulkEvaluate] completed column_id=#{column_id} score=#{evaluation[:overall_score]}")
+            rescue => e
+              BulkRewriteLog.record(column, passed: false, score: nil, feedback: "採点できませんでした: #{e.message}")
+              GenerationChannelBroadcaster.broadcast(
+                column_id: column_id, status: "evaluation_failed", title: column.title,
+                message: "「#{column.title}」を採点できませんでした。点数と本文は変わっていません。時間をおいてもう一度お試しください。"
+              )
+              Rails.logger.error("[BulkEvaluate] column_id=#{column_id} #{e.class}: #{e.message}")
+            end
+          end
+        end
+      end
+    rescue => e
+      Rails.logger.error("[BulkEvaluate] thread error #{e.class}: #{e.message}")
     end
   end
 

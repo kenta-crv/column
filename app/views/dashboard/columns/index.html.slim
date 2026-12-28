@@ -239,6 +239,7 @@
       = bulk_f.button t("drafity.dashboard.columns.bulk_approve"), name: "action_type", value: "approve_bulk", class: "btn btn-primary", type: "submit", data: { confirm: t("drafity.dashboard.columns.confirm_bulk_approve") }
       = bulk_f.button t("drafity.dashboard.columns.bulk_publish"), name: "action_type", value: "publish_bulk", class: "btn btn-success", type: "submit", data: { confirm: t("drafity.dashboard.columns.confirm_bulk_publish") }
       - if acting_as_admin?
+        = bulk_f.button t("drafity.dashboard.columns.bulk_evaluate"), name: "action_type", value: "evaluate_bulk", class: "btn btn-secondary", type: "submit", data: { confirm: t("drafity.dashboard.columns.confirm_bulk_evaluate") }
         = bulk_f.button t("drafity.dashboard.columns.bulk_rewrite"), name: "action_type", value: "rewrite_bulk", class: "btn btn-primary", type: "submit", data: { confirm: t("drafity.dashboard.columns.confirm_bulk_rewrite") }
       = bulk_f.button t("drafity.dashboard.columns.bulk_unpublish"), name: "action_type", value: "unpublish_bulk", class: "btn btn-secondary", type: "submit", data: { confirm: t("drafity.dashboard.columns.confirm_bulk_unpublish") }
       = bulk_f.button t("drafity.dashboard.columns.bulk_reset"), name: "action_type", value: "reset_content_bulk", class: "btn btn-secondary", type: "submit", data: { confirm: t("drafity.dashboard.columns.confirm_bulk_reset") }
@@ -552,8 +553,8 @@ javascript:
   }
 
   function updateGenerationStatus(data) {
-    if (data.status === 'quota_exceeded' && data.message) {
-      // AIの1日の利用上限：画面上部に通知を出す（再読み込み後はレイアウト側で表示される）
+    if (['quota_exceeded', 'evaluation_failed'].includes(data.status) && data.message) {
+      // AIの1日の利用上限・採点の失敗：画面上部に通知を出す（再読み込み後はレイアウト側で表示される）
       const main = document.querySelector('main.admin-main');
       if (main && !document.getElementById('generation-quota-notice')) {
         const notice = document.createElement('div');
