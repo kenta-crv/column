@@ -534,6 +534,28 @@ module GenreRegistry
         }
       }
     },
+    airvero: {
+      ja: "エアコン設置",
+      en: "Air conditioner installation",
+      host: ["airvero.pro"],
+      service_name: "Airvero",
+      columns_index_description: "エアコンの設置・交換・増設・移設に関する解説記事一覧。見積もりの見方、工事の流れ、資格の確認ポイントをまとめています。",
+      strong_points: "設置場所と台数を選ぶだけで、工事の見積もりを依頼できます。資格を持つ施工業者が対応します。",
+      keywords: ["エアコン設置", "エアコン交換", "エアコン増設", "エアコン移設", "エアコン 見積もり"],
+      sub_categories: {
+        quote_install: {
+          name: "設置見積・施工",
+          name_en: "Installation quote",
+          target: "エアコンの設置・交換・増設・移設を依頼したい個人・施設の担当者",
+          description: "工事の種類、台数、設置場所をフォームで送り、工事内容と金額を確認してから依頼できる。",
+          features: ["入力は3ステップ", "設置・交換・増設・移設", "資格を持つ施工業者", "見積もりのみでも可"],
+          keywords: ["エアコン設置 見積もり", "エアコン交換", "エアコン増設", "エアコン移設"],
+          area: "対応エリアは見積もり時に確認",
+          strengths: "何社にも同じ説明をせず、一度の入力で見積もり依頼ができる。",
+          industry_weakness: "配管や室外機の置き場所で費用が変わり、業者ごとに問い合わせると比較に手間がかかりやすい。"
+        }
+      }
+    },
     japan_export: {
       ja: "日本車輸出",
       en: "Japanese used car export",

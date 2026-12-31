@@ -46,6 +46,20 @@ class ColumnServiceCta
         cta_label: "Create an account"
       }
     },
+    airvero: {
+      enabled: true,
+      theme: "airvero",
+      badge: "Airvero",
+      title: "設置・交換・増設・移設の見積もりを依頼",
+      lead: "設置場所と台数を選ぶだけで、工事の見積もりを依頼できます。内容を見てから決めていただけます。",
+      cta_label: "無料で見積もりを依頼する",
+      path: "/",
+      en: {
+        title: "Request a quote for installation, replacement, or relocation",
+        lead: "Choose the location and number of units to request an installation quote.",
+        cta_label: "Request a free quote"
+      }
+    },
     security_camera: {
       enabled: true,
       theme: "security_camera",

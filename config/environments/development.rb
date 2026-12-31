@@ -22,6 +22,8 @@ Rails.application.configure do
   config.hosts << "j-work.jp:3000"
   config.hosts << "okurite.pro:3000"
   config.hosts << "自販機.net:3000"
+  config.hosts << "airvero.pro"
+  config.hosts << "www.airvero.pro"
   # Do not eager load code on boot.
   config.eager_load = false
   config.action_mailer.default_url_options = { host: 'localhost:3000' }

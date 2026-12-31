@@ -448,6 +448,18 @@
       }
     }
 
+    &--airvero {
+      --cta-accent: #1366d6;
+      --cta-accent-deep: #3b82f6;
+      --cta-tint: rgba(19, 102, 214, 0.12);
+      --cta-glow: rgba(59, 130, 246, 0.3);
+      border-color: rgba(19, 102, 214, 0.22);
+
+      .column-service-cta__badge {
+        background: rgba(19, 102, 214, 0.12);
+      }
+    }
+
     &--custom {
       border-color: color-mix(in srgb, var(--cta-accent) 22%, transparent);
 

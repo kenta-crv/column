@@ -17,6 +17,8 @@ Rails.application.configure do
   config.hosts << "www.security-camera.pro"
   config.hosts << "japan-export.pro"
   config.hosts << "www.japan-export.pro"
+  config.hosts << "airvero.pro"
+  config.hosts << "www.airvero.pro"
   config.hosts << "127.0.0.1" if ENV["RAILS_ALLOWED_HOST"] == "localhost"
   config.hosts << "localhost" if ENV["RAILS_ALLOWED_HOST"] == "localhost"  # Eager load code on boot. This eager loads most of Rails and
   # your application in memory, allowing both threaded web servers
