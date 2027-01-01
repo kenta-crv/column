@@ -1,0 +1,106 @@
+ruby:
+  cost = ->(r) { r[:cost_usd] ? "約#{format("%.2f", r[:cost_usd])}ドル" : "料金が未登録のモデルのため計算できません" }
+  verdicts = { "win" => "勝ち", "even" => "同等", "lose" => "負け" }
+
+.image-generation-page
+  - if @run
+    .dashboard-page-header
+      h1 = @run[:title]
+      p.dashboard-page-subtitle = "#{@run[:result]}　／　#{Time.zone.parse(@run[:started_at]).strftime("%Y/%m/%d %H:%M")}　／　#{cost.call(@run)}"
+    - if @run[:message].present?
+      .image-generation-list-panel
+        h3 保存しなかった理由
+        p = @run[:message]
+
+    .image-generation-list-panel
+      h3 比べた上位3記事
+      ol style="padding-left: 20px;"
+        - Array(@run[:pages]).each do |p|
+          li
+            = link_to p[:title].presence || p[:url], p[:url], target: "_blank", rel: "noopener nofollow"
+            = "（#{p[:chars]}字）"
+
+    - if @run[:items].present?
+      .image-generation-list-panel
+        h3 = "項目ごとの比較（勝ち#{@run[:win]}・同等#{@run[:even]}・負け#{@run[:lose]}）"
+        .table-wrap
+          table.rich-dashboard-table
+            thead
+              tr
+                th 読者の疑問
+                th width="70" 判定
+                th 理由
+            tbody
+              - @run[:items].each do |i|
+                tr
+                  td = i[:question]
+                  td = verdicts[i[:verdict]]
+                  td = [i[:reason], (i[:missing] if i[:verdict] == "lose")].compact_blank.join(" ")
+        - if @run[:extras].present?
+          p = "上位3記事に無い内容: #{@run[:extras].join(" / ")}"
+
+    - if @run[:added_facts].present?
+      .image-generation-list-panel
+        h3 負けた項目のために追加で調べた事実
+        ul style="padding-left: 20px;"
+          - @run[:added_facts].each do |f|
+            li
+              = "#{f[:fact]} "
+              = link_to f[:source_title], f[:source_url], target: "_blank", rel: "noopener nofollow"
+
+    .image-generation-list-panel
+      h3 かかった費用の内訳（目安）
+      .table-wrap
+        table.rich-dashboard-table
+          thead
+            tr
+              th モデル
+              th 呼び出し
+              th 入力トークン
+              th 出力トークン
+              th Web検索
+          tbody
+            - Array(@run[:usage]).each do |u|
+              tr
+                td = u[:model]
+                td = "#{u[:calls]}回"
+                td = number_with_delimiter(u[:input])
+                td = number_with_delimiter(u[:output])
+                td = "#{u[:searches]}回"
+
+    - if @run[:body].present?
+      .image-generation-list-panel
+        h3 = "できた本文（#{number_with_delimiter(@run[:chars])}字）"
+        div style="white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8;" = @run[:body]
+
+    .dashboard-back-link
+      = link_to "生成の記録の一覧へ戻る", generation_runs_dashboard_columns_path
+  - else
+    .dashboard-page-header
+      h1 生成の記録
+      p.dashboard-page-subtitle 記事を1本作るごとの費用と、上位3記事との比較の結果です。保存しなかった記事の本文も90日間読めます。
+    .image-generation-list-panel
+      - if @runs.present?
+        .table-wrap
+          table.rich-dashboard-table
+            thead
+              tr
+                th 記事タイトル
+                th 結果
+                th 勝ち・同等・負け
+                th 文字数
+                th 費用
+                th 日時
+            tbody
+              - @runs.each do |r|
+                tr
+                  td = link_to r[:title], generation_runs_dashboard_columns_path(run: r[:id]), class: "article-link"
+                  td = r[:result]
+                  td = r[:lose].nil? ? "—" : "#{r[:win]}・#{r[:even]}・#{r[:lose]}"
+                  td = r[:chars] ? number_with_delimiter(r[:chars]) : "—"
+                  td = cost.call(r)
+                  td.date-text = Time.zone.parse(r[:started_at]).strftime("%Y/%m/%d %H:%M")
+      - else
+        p.image-generation-empty まだ記録はありません。
+    .dashboard-back-link
+      = link_to t("drafity.dashboard.common.back_to_dashboard"), dashboard_root_path

@@ -143,6 +143,10 @@ class SeoArticlePipeline
     # ==========================================================
     # strict: true は既存記事の書き直し用。厳格な採点で基準点（ARTICLE_STRICT_MIN_SCORE）に届かなければ保存しない
     def generate!(column, strict: false)
+      ArticleRunReport.track(column) { generate_article!(column, strict: strict) }
+    end
+
+    def generate_article!(column, strict: false)
       raise "タイトルが空です" if column.title.blank?
 
       ensure_not_cancelled!(column)
@@ -166,6 +170,7 @@ class SeoArticlePipeline
       research[:competitors] = competitor_pages(pinned_pages(column) + Array(research[:top_results]), column, genre)
       research[:market_notes] = market_notes(genre, column)
       assign_research_keyword(column, research[:main_keyword])
+      ArticleRunReport.current&.pages = research[:competitors]
       # 上位3記事の本文を読めないときは、執筆の費用をかける前に止める
       ensure_comparable!(research[:competitors])
       ensure_not_cancelled!(column)
@@ -182,7 +187,7 @@ class SeoArticlePipeline
       raise ColumnBodyGenerator::EmptyOutputError, "本文の生成に失敗しました（#{last_error}）" if raw.blank?
 
       # 上位3記事と比べ、負けている項目を加筆する
-      raw, comparison = beat_top_pages(column, raw, research, insights, type, lang, brief)
+      raw, comparison = beat_top_pages(column, raw, research, insights, type, lang, brief, genre: genre)
 
       # 採点 → 80点未満なら指摘箇所だけを直す（最大 max_rewrites 回）。一番点数の高い版を採用する
       threshold = strict_min_score
@@ -225,15 +230,17 @@ class SeoArticlePipeline
       # 採点の指摘を直した後の本文で、もう一度上位3記事と比べる（直したことで負けに戻っていないかを確かめる）
       if best[:raw] != raw_before_scoring
         ensure_not_cancelled!(column)
-        comparison = compare_with_top(column, body, research[:competitors], research[:requirements])
+        comparison = compare_with_top(column, body, research[:competitors], research[:requirements], previous: comparison)
+        note_run(body, comparison)
         # 直したことで負けに戻った場合は、もう一度加筆し、加筆後の本文を採点し直す
         if comparison && !comparison[:passed]
-          again, comparison = beat_top_pages(column, best[:raw], research, insights, type, lang, brief)
+          again, comparison = beat_top_pages(column, best[:raw], research, insights, type, lang, brief, genre: genre, previous: comparison)
           body = finalize_body(again, research, type, lang, brief)
           evaluation = apply_mechanical_checks(strict_evaluate(column, body, brief, insights, research[:facts]), body, tag_words, vocab: vocab)
           best = { body: body, raw: again, evaluation: evaluation, score: evaluation&.dig(:overall_score).to_f }
         end
       end
+      note_run(body, comparison)
       # 上位3記事に負けている項目が残る記事、採点が基準点に届かない記事は、新しい記事でも書き直しでも保存しない
       unless comparison && comparison[:passed]
         raise QualityGateError.new(best[:score], comparison_failure(comparison))
@@ -257,26 +264,43 @@ class SeoArticlePipeline
     end
 
     # 上位3記事に勝つまで、負けた項目を加筆して比べ直す。一番負けの少なかった版を返す
-    def beat_top_pages(column, raw, research, insights, type, lang, brief)
+    # 負けた項目に使える事実が足りないときは、その項目だけを追加で調べてから加筆する
+    def beat_top_pages(column, raw, research, insights, type, lang, brief, genre: {}, previous: nil)
       best = nil
+      searched = []
       (max_strengthen_rounds + 1).times do |round|
         ensure_not_cancelled!(column)
         body = finalize_body(raw, research, type, lang, brief)
-        comparison = compare_with_top(column, body, research[:competitors], research[:requirements])
+        comparison = compare_with_top(column, body, research[:competitors], research[:requirements], previous: best ? best[1] : previous)
         break if comparison.nil?
 
         Rails.logger.info("[SeoArticlePipeline] compare round=#{round} win=#{comparison[:win]} even=#{comparison[:even]} lose=#{comparison[:lose]} column_id=#{column.id}")
         better = best.nil? || [comparison[:lose], -comparison[:win]].<=>([best[1][:lose], -best[1][:win]]).negative?
         best = [raw, comparison] if better
+        note_run(body, comparison) if better
         break if comparison[:passed] || round == max_strengthen_rounds
 
         ensure_not_cancelled!(column)
-        raw = strengthen_article(column, best[0], best[1], research, insights)
+        losses = best[1][:items].select { |i| i[:verdict] == "lose" && searched.exclude?(i[:id]) }
+        if losses.any? && web_research?
+          searched.concat(losses.map { |i| i[:id] })
+          add_missing_facts(column, losses, research, genre, lang)
+        end
+        raw = strengthen_article(column, best[0], best[1], research, insights) || strengthen_article(column, best[0], best[1], research, insights)
         break if raw.nil?
       end
       raise QualityGateError.new(0.0, comparison_failure(best && best[1])) unless best && best[1][:passed]
 
       best
+    end
+
+    # 途中までの本文と比較の結果を記録に残す（保存できなかったときも読めるようにする）
+    def note_run(body, comparison)
+      report = ArticleRunReport.current
+      return if report.nil?
+
+      report.body = body
+      report.comparison = comparison if comparison
     end
 
     def comparison_failure(comparison)
@@ -615,24 +639,7 @@ class SeoArticlePipeline
       return empty_research unless data.is_a?(Hash)
 
       allowed_hosts = urls.map { |u| host_of(u) }.compact.uniq
-      facts = Array(data["facts"]).filter_map.with_index do |f, i|
-        next unless f.is_a?(Hash)
-
-        url = f["source_url"].to_s.strip
-        next unless url.match?(%r{\Ahttps?://}i)
-        # 実際に検索で取得したサイトの出典だけを残す（URLの作り話を防ぐ）
-        next unless allowed_hosts.include?(host_of(url))
-        next if f["fact"].to_s.strip.blank?
-
-        {
-          id: "F#{i + 1}",
-          fact: f["fact"].to_s.strip.truncate(300),
-          source_title: f["source_title"].to_s.strip.presence || host_of(url),
-          source_url: url,
-          kind: f["kind"].to_s.strip.downcase,
-          claimed_date: f["published_at"].to_s.strip
-        }
-      end.first(16)
+      facts = sourced_facts(data["facts"], allowed_hosts).first(16)
       facts = drop_outdated_facts(facts, source_min_year(market_notes(genre, column), column.prompt), column).first(12)
 
       {
@@ -655,6 +662,83 @@ class SeoArticlePipeline
       remember_error!("research: #{e.class}: #{e.message}")
       Rails.logger.warn("[SeoArticlePipeline] research failed column_id=#{column.id} #{e.message}")
       empty_research
+    end
+
+    # 実際に検索で開いたサイトの出典が付いた事実だけを残す（URLの作り話を防ぐ）
+    def sourced_facts(list, allowed_hosts, offset: 0)
+      Array(list).filter_map do |f|
+        next unless f.is_a?(Hash)
+
+        url = f["source_url"].to_s.strip
+        next unless url.match?(%r{\Ahttps?://}i)
+        next unless allowed_hosts.include?(host_of(url))
+        next if f["fact"].to_s.strip.blank?
+
+        { fact: f["fact"].to_s.strip.truncate(300),
+          source_title: f["source_title"].to_s.strip.presence || host_of(url),
+          source_url: url,
+          kind: f["kind"].to_s.strip.downcase,
+          claimed_date: f["published_at"].to_s.strip }
+      end.each_with_index.map { |f, i| { id: "F#{offset + i + 1}" }.merge(f) }
+    end
+
+    # 上位記事に負けた項目だけを調べ、出典付きの事実を使える事実に加える
+    def add_missing_facts(column, losses, research, genre, lang)
+      tool = { type: "web_search" }
+      tool[:user_location] = { type: "approximate", country: "JP" } if lang == :ja
+      payload = {
+        model: research_model,
+        input: missing_facts_prompt(column, losses, research, genre, lang),
+        tools: [tool],
+        max_tool_calls: [losses.size * 3, 8].min,
+        include: ["web_search_call.action.sources"]
+      }
+      payload[:reasoning] = { effort: "low" } if reasoning_model?(research_model)
+      res = post_json(RESPONSES_URL, payload, read_timeout: 300)
+      return [] unless res
+
+      text, urls = extract_responses_output(res)
+      data = parse_json_object(text)
+      return [] unless data.is_a?(Hash)
+
+      last_id = Array(research[:facts]).map { |f| f[:id].to_s[/\d+/].to_i }.max.to_i
+      found = sourced_facts(data["facts"], urls.map { |u| host_of(u) }.compact.uniq, offset: last_id)
+      found = drop_outdated_facts(found, source_min_year(market_notes(genre, column), column.prompt), column).first(12)
+      research[:facts] = Array(research[:facts]) + found
+      ArticleRunReport.current&.added_facts&.concat(found.map { |f| f.slice(:fact, :source_title, :source_url) })
+      Rails.logger.info("[SeoArticlePipeline] added facts=#{found.size} for=#{losses.map { |i| i[:id] }.join(",")} column_id=#{column.id}")
+      found
+    rescue GenerationQuota::ExceededError
+      raise
+    rescue StandardError => e
+      Rails.logger.warn("[SeoArticlePipeline] missing facts failed column_id=#{column.id} #{e.class}: #{e.message}")
+      []
+    end
+
+    def missing_facts_prompt(column, losses, research, genre, lang)
+      min_year = source_min_year(market_notes(genre, column), column.prompt)
+      <<~PROMPT
+        記事「#{column.title}」は、次の項目の情報が検索上位の記事より足りません。web_searchで調べ、足りない情報を埋める事実を出典URL付きで集めてください。最後にJSONだけを返します。
+
+        【足りない項目】
+        #{losses.map { |i| "- #{i[:question]}\n  上位記事が示している内容: #{i[:best]}\n  加えるべき内容: #{i[:missing].presence || i[:reason]}" }.join("\n")}
+
+        【すでに集めた事実（同じものは返さない）】
+        #{facts_block(research[:facts])}
+
+        【調べ方】
+        - 料金・費用・条件・内訳は、その商品やサービスを提供する会社の公式ページ（料金ページ・サービスページ）を開いて確かめる。1つの項目につき、別々の会社の公式ページを3〜5社分
+        - 制度・手続きは官公庁や業界団体の公式ページで確かめる
+        - 比較サイト・まとめ記事・他社ブログが集計した平均や中央値は使わない
+        - 1件の fact に1社（1つの資料）の内容を書く。会社名、金額、税込・税抜、何が含まれるか、条件を省かない
+        - ページに書かれていないことを推測で書かない。見つからなければ、その項目は返さない
+        #{min_year ? "- #{min_year}年以降に公開または更新された資料を使う" : "- 現在公開されている内容を使い、古い年度の数値を最新のように書かない"}
+        - 出典URLは実際に開いたページのURLをそのまま書く
+        #{lang == :en ? "- fact と source_title は自然な英語で書く" : ""}
+
+        【出力（JSONのみ）】
+        { "facts": [ { "fact": "事実（1〜2文）", "source_title": "ページ名・発行元", "source_url": "https://...", "published_at": "YYYY-MM（分からなければ空）", "kind": "market / law / spec / general" } ] }
+      PROMPT
     end
 
     # ジャンルの「最新の前提」に「2025年以降に公開」のように書かれていれば、その年を出典の下限にする（書かれていないジャンルは従来どおり）
@@ -1152,14 +1236,17 @@ class SeoArticlePipeline
       sources = citation_sources(body, facts)
       # 記事の言語はスレッドごとの設定のため、採点用のスレッドにも引き継ぐ（引き継がないと英語記事を日本語の基準で採点してしまう）
       language = Thread.current[:gpt_generation_language]
+      report = ArticleRunReport.current
       threads = 2.times.map do
         Thread.new do
           Thread.current[:gpt_generation_language] = language
+          ArticleRunReport.current = report
           strict_evaluate_once(column, body, brief, insights, sources)
         end
       end
       claims_thread = Thread.new do
         Thread.current[:gpt_generation_language] = language
+        ArticleRunReport.current = report
         unsupported_first_hand_claims(body, insights, facts)
       end
       results = threads.map(&:value).compact
@@ -1763,7 +1850,9 @@ class SeoArticlePipeline
       end
 
       if res.is_a?(Net::HTTPSuccess)
-        JSON.parse(res.body)
+        parsed = JSON.parse(res.body)
+        ArticleRunReport.current&.add_usage(payload[:model] || url.to_s[%r{/models/([^:/]+)}, 1], parsed)
+        parsed
       else
         message = (JSON.parse(res.body).dig("error", "message") rescue nil) || res.body.to_s
         if GenerationQuota.daily_limit_response?(res.code, res.body)

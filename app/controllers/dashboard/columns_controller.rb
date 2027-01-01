@@ -5,7 +5,7 @@ class Dashboard::ColumnsController < ApplicationController
   IMAGE_GENERATION_PER_PAGE_OPTIONS = [30, 50, 100].freeze
 
   before_action :authenticate_admin_or_client!
-  before_action :require_admin!, only: [:management, :trial_progress]
+  before_action :require_admin!, only: [:management, :trial_progress, :generation_runs]
   before_action :enforce_client_genre_param!, only: [:index, :export]
   before_action :assign_dashboard_genre_options, only: [:index, :image_generation]
 
@@ -122,6 +122,12 @@ class Dashboard::ColumnsController < ApplicationController
       recently_completed: recently_completed,
       rewrite_results: acting_as_admin? ? BulkRewriteLog.entries.first(30) : []
     }
+  end
+
+  # 記事を作るごとの記録（費用・上位記事との比較・保存しなかった本文）
+  def generation_runs
+    @run = ArticleRunReport.find(params[:run]) if params[:run].present?
+    @runs = ArticleRunReport.entries unless @run
   end
 
   # サイドバーバッジ用。レイアウト同期COUNTを避け、描画後に取得する

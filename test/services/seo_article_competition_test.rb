@@ -166,6 +166,103 @@ class SeoArticleCompetitionTest < ActiveSupport::TestCase
     end
   end
 
+  # 一時的に記録先を用意する（試験環境のキャッシュは何も残さない設定のため）
+  def with_memory_cache
+    original = Rails.cache
+    Rails.cache = ActiveSupport::Cache::MemoryStore.new
+    yield
+  ensure
+    Rails.cache = original
+  end
+
+  test "負けた項目だけを追加で調べ、見つかった事実を使って加筆し、保存する" do
+    asked = []
+    facts_seen = []
+    adder = lambda { |_column, losses, research, _genre, _lang|
+      asked << losses.map { |i| i[:id] }
+      research[:facts] = [{ id: "F1", fact: "A社の初期費用は5万円", source_title: "A社", source_url: "https://a.example/" }]
+    }
+    strengthen = P.method(:strengthen_article)
+    column = error = nil
+    with_memory_cache do
+      with_stubs(add_missing_facts: adder, strengthen_article: ->(c, raw, cmp, research, ins) { facts_seen << research[:facts].size; strengthen.call(c, raw, cmp, research, ins) }) do
+        column, error, = run_generate(first_article: article([1, 2, 3]), inserts: [{ "after_block" => 7, "text" => "## 見出し4\n\n#{sentence(4)}\n\n#{sentence(5)}" }])
+      end
+      run = ArticleRunReport.find(ArticleRunReport.entries.first[:id])
+      assert_equal "保存しました", run[:result]
+      assert_equal 3, run[:pages].size
+      assert_equal 0, run[:lose]
+    end
+    assert_nil error
+    assert_equal [%w[C4 C5]], asked
+    assert_equal [1], facts_seen
+    assert_includes column.body, sentence(5)
+  end
+
+  test "保存しなかった記事も、本文と理由と比べた記事が記録に残る" do
+    with_memory_cache do
+      column, error, = with_stubs(add_missing_facts: ->(*) { [] }) { run_generate(first_article: article([1, 2, 3]), inserts: []) }
+      assert_kind_of P::QualityGateError, error
+      assert_equal "元の本文です。", column.body
+      summary = ArticleRunReport.entries.first
+      assert_equal "保存していません", summary[:result]
+      run = ArticleRunReport.find(summary[:id])
+      assert_includes run[:body], sentence(1)
+      assert_equal %w[https://top1.example/a https://top2.example/a https://top3.example/a], run[:pages].map { |p| p[:url] }
+      assert_match(/疑問4/, run[:message])
+    end
+  end
+
+  test "直していない項目の判定は引き継ぎ、負けた項目だけを比べ直す" do
+    prompts = []
+    judge_role = method(:judge)
+    flip = lambda { |prompt|
+      prompts << prompt
+      judge_role.call(prompt)
+    }
+    with_stubs(judge_json: flip) do
+      first = P.compare_with_top(Column.new(title: "t"), article([1, 2, 3]), PAGES, REQS)
+      assert_equal 2, first[:lose]
+      second = P.compare_with_top(Column.new(title: "t"), article([1, 2, 3, 4, 5]), PAGES, REQS, previous: first)
+      assert second[:passed]
+      assert_equal %w[C1 C2 C3 C4 C5], second[:items].map { |i| i[:id] }
+      refute_includes prompts.last, "C1: 疑問1"
+      assert_includes prompts.last, "C4: 疑問4"
+      # 根拠の文が消えた項目は、引き継がずに比べ直して負けになる
+      third = P.compare_with_top(Column.new(title: "t"), article([2, 3, 4, 5]), PAGES, REQS, previous: second)
+      assert_equal %w[C1], third[:items].select { |i| i[:verdict] == "lose" }.map { |i| i[:id] }
+      count = prompts.size
+      assert P.compare_with_top(Column.new(title: "t"), article([1, 2, 3, 4, 5]), PAGES, REQS, previous: second)[:passed]
+      assert_equal count, prompts.size, "変わっていなければAIを呼ばない"
+    end
+  end
+
+  test "追加の調査は、開いたサイトの出典が付いた事実だけを、続きの番号で加える" do
+    sent = nil
+    response = { "output" => [
+      { "type" => "web_search_call", "action" => { "type" => "search", "sources" => [{ "url" => "https://a.example/price" }] } },
+      { "type" => "message", "content" => [{ "type" => "output_text", "text" => { facts: [
+        { fact: "A社の初期費用は5万円", source_title: "A社", source_url: "https://a.example/price", kind: "general" },
+        { fact: "B社の初期費用は10万円", source_title: "B社", source_url: "https://b.example/price", kind: "general" }
+      ] }.to_json }] }
+    ] }
+    research = { facts: [{ id: "F3", fact: "既存", source_title: "x", source_url: "https://x.example" }] }
+    with_stubs(post_json: ->(_url, payload, **_kw) { sent = payload; response }) do
+      P.add_missing_facts(Column.new(title: "営業代行の費用"), [{ id: "C1", question: "初期費用はいくらか", best: "0円〜100万円", missing: "金額" }], research, { code: "app", genre_data: {} }, :ja)
+    end
+    assert_equal %w[F3 F4], research[:facts].map { |f| f[:id] }
+    assert_includes sent[:input], "初期費用はいくらか"
+  end
+
+  test "費用は使った量から計算し、料金の分からないモデルがあれば金額を出さない" do
+    report = ArticleRunReport.new(Column.new(title: "t"))
+    report.add_usage("gpt-5.6-terra", { "usage" => { "prompt_tokens" => 1_000_000, "completion_tokens" => 100_000, "prompt_tokens_details" => { "cached_tokens" => 500_000 } } })
+    report.add_usage("gpt-5.4-mini", { "usage" => { "input_tokens" => 1_000_000, "output_tokens" => 0 }, "output" => [{ "type" => "web_search_call", "action" => { "type" => "search" } }] })
+    assert_in_delta 1.0 + 0.1 + 1.2 + 0.75 + 0.01, report.cost_usd, 0.0001
+    report.add_usage("unknown", { "usage" => {} })
+    assert_nil report.cost_usd
+  end
+
   test "比較で勝っても、採点が基準に届かない記事は保存しない" do
     column, error, = run_generate(first_article: article([1, 2, 3, 4, 5]), inserts: [], strict: false, score_problems: ["事実の問題"])
     assert_kind_of P::QualityGateError, error

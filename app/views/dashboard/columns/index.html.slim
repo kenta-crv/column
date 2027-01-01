@@ -206,6 +206,8 @@
 / リアルタイム生成状況パネル
 .realtime-generation-panel
   h3 = t("drafity.dashboard.columns.realtime_title")
+  - if acting_as_admin?
+    p = link_to "生成の記録（費用・上位3記事との比較）", generation_runs_dashboard_columns_path
   .generation-stats
     .stat-item
       .stat-label = t("drafity.dashboard.columns.realtime_generating")
