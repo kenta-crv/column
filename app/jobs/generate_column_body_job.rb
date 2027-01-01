@@ -13,6 +13,11 @@ class GenerateColumnBodyJob < ApplicationJob
     job.mark_generation_failed!(error)
   end
 
+  # 上位3記事を読めない・上位3記事に届かない記事は、自動でやり直さない（やり直すたびにAIの利用料がかかるため）
+  discard_on(SeoArticleCompetition::NotComparableError, SeoArticlePipeline::QualityGateError) do |job, error|
+    Rails.logger.warn("[GenerateColumnBodyJob] not saved column_id=#{job.arguments.first} #{error.message}")
+  end
+
   class StopRequested < StandardError; end
 
   def perform(column_id, autonomous_run_id: nil)

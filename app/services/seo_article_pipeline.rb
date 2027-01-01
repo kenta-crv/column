@@ -7,13 +7,14 @@ require "nokogiri"
 # 通常モード（default）の親記事・子記事を生成する新パイプライン。
 #
 #   1. Web調査   : 上位記事の傾向と、出典URL付きの事実を集める（Responses API + web_search）
-#   2. 構成設計  : 検索意図・結論・見出し・使う事実・目標文字数を決める
+#   2. 上位比較  : 検索上位3記事の本文を読み、答えている項目を一覧にする。3本読めなければ書かずに止める
+#      構成設計  : 検索意図・結論・見出し・使う事実を決め、一覧の項目をすべて見出しに割り当てる
 #   3. 一括執筆  : 記事全体を1回で書く（セクション別生成による重複・水増しを防ぐ）
-#   4. 文字数調整: 上限を超えたときだけ圧縮する
-#   5. 採点と書き直し: 記事全文を厳しく採点し、基準未満なら指摘箇所を直して書き直す（上限あり）
+#   4. 比較と加筆: 上位3記事と項目ごとに比べ、負けている項目を加筆する（文字数の目標・上限は置かない）
+#   5. 採点と修正: 記事全文を厳しく採点し、指摘箇所を直す。比較の合格と採点の基準点の両方を満たした記事だけを保存する
 #   6. 参考資料  : 本文中の [F1] を番号に置き換え、出典一覧を末尾に付ける
 #
-#   ・上位記事の本文（見出し・文字数）を実際に取得し、構成に反映する
+#   ・上位3記事との比較は SeoArticleCompetition にある
 #   ・ジャンルに登録した「自社だけが持つ情報」を最優先で使う
 #
 # ENV（.env）
@@ -22,7 +23,7 @@ require "nokogiri"
 #   ARTICLE_RESEARCH_MODEL           Web調査のモデル（OpenAI。既定: gpt-5.4-mini）
 #   ARTICLE_WEB_RESEARCH=false       Web調査を止める
 #   ARTICLE_RESEARCH_MAX_SEARCHES    1記事あたりの検索回数上限（既定: 5）
-#   ARTICLE_COMPETITOR_PAGES         取得する上位記事の数（既定: 5、0で取得しない）
+#   ARTICLE_COMPARE_ROUNDS           上位3記事に負けた項目を加筆する回数の上限（既定: 3）
 #   ARTICLE_MAX_REWRITES             書き直しの上限回数（既定: 2）
 #   ARTICLE_EVAL_MODEL               採点のモデル（OpenAI。既定: gpt-5.4-mini）
 #   ARTICLE_STRICT_MIN_SCORE         書き直しを止める点数。既存記事の書き直しでは、これ未満なら元の本文を残す（既定: 80）
@@ -36,7 +37,7 @@ class SeoArticlePipeline
     def initialize(score, feedback)
       @score = score
       @feedback = feedback
-      super("採点#{score}点で基準に届かないため、本文を差し替えませんでした")
+      super("基準に届かないため、本文を保存しませんでした（採点#{score}点。#{feedback}）")
     end
   end
 
@@ -49,12 +50,6 @@ class SeoArticlePipeline
   # 上位記事の見出しのうち、本文ではない欄（関連記事・宣伝・SNSなど）
   NON_CONTENT_HEADING = /関連(する)?(記事|コラム|サービス)|よく読まれ|人気記事|おすすめ記事|SNS|この記事は以下|トレンド|おまかせください|ご相談|お問い合わせ|メルマガ|カテゴリ|タグ|著者|監修者|プロフィール/
   PAGE_USER_AGENT = "Mozilla/5.0 (compatible; DrafityResearchBot/1.0; +https://drafity.pro)"
-
-  # 日本語は文字数、英語は語数
-  LENGTH_TARGETS = {
-    ja: { "child" => 2_500..4_000, "pillar" => 4_000..6_500 },
-    en: { "child" => 1_100..1_800, "pillar" => 1_800..2_800 }
-  }.freeze
 
   BANNED_PHRASES = %w[いかがでしたか この記事では 本記事では 今回は].freeze
 
@@ -69,6 +64,8 @@ class SeoArticlePipeline
   ].freeze
 
   class << self
+    include SeoArticlePipelineEnPrompts
+    include SeoArticleCompetition
     def enabled?
       ENV.fetch("ARTICLE_PIPELINE", "v2").to_s.strip.downcase != "legacy"
     end
@@ -95,11 +92,6 @@ class SeoArticlePipeline
       model.to_s.start_with?("gemini")
     end
 
-    def competitor_page_limit
-      value = ENV.fetch("ARTICLE_COMPETITOR_PAGES", "5").to_i
-      value.clamp(0, 8)
-    end
-
     # 今ある本文を、書き直さずに採点だけする。基準は既存記事の書き直し（strict）と同じ。本文は変えない
     def evaluate_existing!(column)
       raise ColumnBodyGenerator::EmptyOutputError, "本文がありません" if column.body.blank?
@@ -112,6 +104,9 @@ class SeoArticlePipeline
       evaluation = strict_evaluate(column, column.body, brief, original_insights(genre, column))
       evaluation = apply_mechanical_checks(evaluation, column.body, tag_words, vocab: keyword_vocab(column, brief, genre, tag_words))
       raise ColumnBodyGenerator::EmptyOutputError, "採点の結果を受け取れませんでした" if evaluation.nil?
+
+      # この点数は問題の少なさだけを示す。上位記事を超えたかどうかは分からないので、そのことを必ず添える
+      evaluation[:metrics][:feedback] = "#{comparison_summary(nil)}（点数は問題の少なさだけを示します）。#{evaluation[:metrics][:feedback]}"
 
       column.update_columns(quality_score: evaluation[:overall_score], evaluation_metrics: evaluation[:metrics])
       evaluation
@@ -168,9 +163,13 @@ class SeoArticlePipeline
       ensure_not_cancelled!(column)
       research = web_research? ? research(column, genre, context, lang) : empty_research
       research[:facts] = with_prompt_facts(column, research[:facts])
-      research[:competitors] = competitor_pages(research[:top_results], column, genre)
+      research[:competitors] = competitor_pages(pinned_pages(column) + Array(research[:top_results]), column, genre)
       research[:market_notes] = market_notes(genre, column)
       assign_research_keyword(column, research[:main_keyword])
+      # 上位3記事の本文を読めないときは、執筆の費用をかける前に止める
+      ensure_comparable!(research[:competitors])
+      ensure_not_cancelled!(column)
+      research[:requirements] = extract_requirements(column, research[:competitors])
 
       ensure_not_cancelled!(column)
       brief = build_brief(column, type, genre, context, research, lang, insights)
@@ -182,8 +181,8 @@ class SeoArticlePipeline
       raw = write_article(column, prompt)
       raise ColumnBodyGenerator::EmptyOutputError, "本文の生成に失敗しました（#{last_error}）" if raw.blank?
 
-      ensure_not_cancelled!(column)
-      raw = enforce_length(raw, brief, type, lang)
+      # 上位3記事と比べ、負けている項目を加筆する
+      raw, comparison = beat_top_pages(column, raw, research, insights, type, lang, brief)
 
       # 採点 → 80点未満なら指摘箇所だけを直す（最大 max_rewrites 回）。一番点数の高い版を採用する
       threshold = strict_min_score
@@ -191,6 +190,7 @@ class SeoArticlePipeline
       vocab = keyword_vocab(column, brief, genre, tag_words)
       best = nil
       rewrites = 0
+      raw_before_scoring = raw
       loop do
         body = finalize_body(raw, research, type, lang, brief)
         evaluation = strict_evaluate(column, body, brief, insights, research[:facts])
@@ -222,10 +222,27 @@ class SeoArticlePipeline
       if GptGenerationLocale.failed_output?(body) || body.scan(/^## /).size < 3
         raise ColumnBodyGenerator::EmptyOutputError, "本文の生成に失敗しました（見出し構成が不足しています）"
       end
-      # 既存記事の書き直しは、80点未満なら元の本文のまま残す（新しい記事は保存し、一覧に「要確認」と出す）
-      if strict && (best[:evaluation].nil? || best[:score] < threshold)
+      # 採点の指摘を直した後の本文で、もう一度上位3記事と比べる（直したことで負けに戻っていないかを確かめる）
+      if best[:raw] != raw_before_scoring
+        ensure_not_cancelled!(column)
+        comparison = compare_with_top(column, body, research[:competitors], research[:requirements])
+        # 直したことで負けに戻った場合は、もう一度加筆し、加筆後の本文を採点し直す
+        if comparison && !comparison[:passed]
+          again, comparison = beat_top_pages(column, best[:raw], research, insights, type, lang, brief)
+          body = finalize_body(again, research, type, lang, brief)
+          evaluation = apply_mechanical_checks(strict_evaluate(column, body, brief, insights, research[:facts]), body, tag_words, vocab: vocab)
+          best = { body: body, raw: again, evaluation: evaluation, score: evaluation&.dig(:overall_score).to_f }
+        end
+      end
+      # 上位3記事に負けている項目が残る記事、採点が基準点に届かない記事は、新しい記事でも書き直しでも保存しない
+      unless comparison && comparison[:passed]
+        raise QualityGateError.new(best[:score], comparison_failure(comparison))
+      end
+      if best[:evaluation].nil? || best[:score] < threshold
         raise QualityGateError.new(best[:score], Array(best[:evaluation]&.dig(:metrics, :issues)).first(3).join(" / ").presence || best[:evaluation]&.dig(:metrics, :feedback).to_s)
       end
+      best[:evaluation][:metrics][:competition] = comparison
+      best[:evaluation][:metrics][:feedback] = "#{comparison_summary(comparison)}。#{best[:evaluation][:metrics][:feedback]}"
       Rails.logger.info("[SeoArticlePipeline] previous_body_chars=#{column.body.to_s.length} column_id=#{column.id}") if strict
       BulkRewriteLog.keep_previous_body(column) if strict
 
@@ -234,9 +251,39 @@ class SeoArticlePipeline
       Rails.logger.info(
         "[SeoArticlePipeline] completed column_id=#{column.id} chars=#{measure(body, lang)} score=#{best[:score]} " \
         "rewrites=#{rewrites} facts=#{research[:facts].size} competitors=#{research[:competitors].size} " \
-        "insights=#{insights.size} model=#{writer_model}"
+        "insights=#{insights.size} model=#{writer_model} compare=#{comparison.slice(:win, :even, :lose)}"
       )
       true
+    end
+
+    # 上位3記事に勝つまで、負けた項目を加筆して比べ直す。一番負けの少なかった版を返す
+    def beat_top_pages(column, raw, research, insights, type, lang, brief)
+      best = nil
+      (max_strengthen_rounds + 1).times do |round|
+        ensure_not_cancelled!(column)
+        body = finalize_body(raw, research, type, lang, brief)
+        comparison = compare_with_top(column, body, research[:competitors], research[:requirements])
+        break if comparison.nil?
+
+        Rails.logger.info("[SeoArticlePipeline] compare round=#{round} win=#{comparison[:win]} even=#{comparison[:even]} lose=#{comparison[:lose]} column_id=#{column.id}")
+        better = best.nil? || [comparison[:lose], -comparison[:win]].<=>([best[1][:lose], -best[1][:win]]).negative?
+        best = [raw, comparison] if better
+        break if comparison[:passed] || round == max_strengthen_rounds
+
+        ensure_not_cancelled!(column)
+        raw = strengthen_article(column, best[0], best[1], research, insights)
+        break if raw.nil?
+      end
+      raise QualityGateError.new(0.0, comparison_failure(best && best[1])) unless best && best[1][:passed]
+
+      best
+    end
+
+    def comparison_failure(comparison)
+      return "上位3記事と比べた結果を受け取れませんでした" if comparison.nil?
+
+      lost = comparison[:items].select { |i| i[:verdict] == "lose" }.first(5).map { |i| "#{i[:question]}（#{i[:missing].presence || i[:reason]}）" }
+      "#{comparison_summary(comparison)}。#{lost.any? ? "負けている項目: #{lost.join(" / ")}" : "上回る内容が足りません"}".truncate(600)
     end
 
     # 合格点の版に残った事実の誤りだけを直し、直した版も合格点なら直した版を採る（点のぶれより、誤りが無いことを優先する）
@@ -476,6 +523,30 @@ class SeoArticlePipeline
     end
 
     # 文章として成立しない語句の連結や目次の重複は、採点に関係なく大きく減点し、書き直しで直させる
+    # 箇条書きで3項目以上続けて同じ語から始まる箇所の、その語を返す（"Confirm whether..." が並ぶ形を見つけるため）
+    def repeated_list_openers(text)
+      found = []
+      run_word = nil
+      run = 0
+      text.to_s.each_line do |line|
+        item = line.match(/\A\s*(?:[-*]\s+(?:\[[ x]\]\s*)?|\d+\.\s+|☐\s*)(\p{L}+)/)
+        word = item && item[1].downcase
+        if word && word == run_word
+          run += 1
+        else
+          run_word = word
+          run = word ? 1 : 0
+        end
+        found << item[1] if run == 3
+      end
+      found.uniq
+    end
+
+    # Markdownの表の数（見出し行の下の区切り行を数える）
+    def markdown_table_count(body)
+      body.to_s.lines.count { |l| l.include?("|") && l.include?("-") && l.strip.match?(/\A\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\z/) }
+    end
+
     def apply_mechanical_checks(evaluation, body, tag_words, vocab: [])
       return evaluation if evaluation.nil?
 
@@ -488,7 +559,13 @@ class SeoArticlePipeline
         main = body.to_s.split(/^## (?:References|参考資料)\s*$/).first.to_s
         mixed = main.lines.map(&:strip).select { |l| l.match?(/[\p{Hiragana}\p{Katakana}\p{Han}]/) }.first(5)
         issues << "英語の記事に日本語が混じっている（#{mixed.map { |l| l[0, 40] }.join(" / ")}）。見出しを含め、該当箇所をすべて自然な英語に直す" if mixed.any?
+        banned = SeoArticlePipelineEnPrompts::EN_BANNED_PATTERNS.select { |phrase| main.downcase.include?(phrase.downcase) }
+        issues << "英語として不自然な決まり文句・断り書きがある（#{banned.join(" / ")}）。自然な言い方に直すか削除する" if banned.any?
+        repeated = repeated_list_openers(main)
+        issues << "箇条書きの項目が同じ語で続けて始まっている（#{repeated.join(" / ")}）。項目ごとに書き出しを変える" if repeated.any?
       end
+      tables = markdown_table_count(body)
+      issues << "表が#{tables}個ある。一番役立つ1つだけを残し、ほかは文章か箇条書きに直す" if tables > 1
       toc_count = body.to_s.scan(/^## (目次|Table of Contents)\s*$/).size
       issues << "目次が#{toc_count}回出ている。1回にする" if toc_count > 1
       return evaluation if issues.empty?
@@ -717,6 +794,8 @@ class SeoArticlePipeline
     end
 
     def research_prompt(column, genre, context, lang)
+      return research_prompt_en(column, genre, context) if lang == :en
+
       min_year = source_min_year(market_notes(genre, column), column.prompt)
       language_line = lang == :en ? "English-language search results (global)" : "日本語の検索結果（日本のGoogle）"
       <<~PROMPT
@@ -799,11 +878,11 @@ class SeoArticlePipeline
     # 2. 構成設計
     # ==========================================================
     def build_brief(column, type, genre, context, research, lang, insights = [])
-      range = LENGTH_TARGETS.fetch(lang).fetch(type)
-      prompt = brief_prompt(column, type, genre, context, research, lang, range, insights)
+      base_prompt = brief_prompt(column, type, genre, context, research, lang, insights)
+      prompt = base_prompt
 
       3.times do
-        res = chat(prompt, json: true, max_tokens: 8_000)
+        res = chat(prompt, json: true, max_tokens: 16_000)
         data = parse_json_object(res)
         # 配列で返ることがあるので、最初のオブジェクトを使う
         data = data.find { |d| d.is_a?(Hash) } if data.is_a?(Array)
@@ -819,8 +898,13 @@ class SeoArticlePipeline
         end
 
         data["outline"] = outline
-        target = data["target_length"].to_i
-        data["target_length"] = target.between?(range.min, range.max) ? target : ((range.min + range.max) / 2)
+        # 上位3記事が答えている項目に割り当て漏れがあれば、漏れを示して作り直させる
+        missing = missing_requirements(outline, research[:requirements])
+        if missing.any?
+          remember_error!("上位記事の項目が構成に入っていません（#{missing.map { |m| m[:id] }.join(",")}）")
+          prompt = "#{base_prompt}\n\n【前回の設計書に入っていなかった項目（必ずどれかの見出しの requirements に入れる）】\n#{requirements_block(missing)}"
+          next
+        end
         data["faq"] = Array(data["faq"]).select { |f| f.is_a?(Hash) && f["q"].present? }.first(4)
         return data
       end
@@ -832,9 +916,9 @@ class SeoArticlePipeline
       Time.current.strftime("%Y年%-m月%-d日")
     end
 
-    def brief_prompt(column, type, genre, context, research, lang, range, insights = [])
-      unit = lang == :en ? "語（words）" : "文字"
-      h2_range = type == "pillar" ? "5〜7" : "3〜5"
+    def brief_prompt(column, type, genre, context, research, lang, insights = [])
+      return brief_prompt_en(column, type, genre, context, research, insights) if lang == :en
+
       parent = column.respond_to?(:parent) ? column.parent : nil
       children = type == "pillar" ? Column.where(parent_id: column.id, article_type: "child").pluck(:title) : []
       siblings = parent ? Column.where(parent_id: parent.id).where.not(id: column.id).limit(25).pluck(:title) : []
@@ -869,6 +953,9 @@ class SeoArticlePipeline
         【上位記事の実際の構成（検索上位のページから取得）】
         #{competitors_block(research[:competitors])}
 
+        【上位3記事が答えている項目（この記事が超えるべき基準。1つも落とさない）】
+        #{requirements_block(research[:requirements])}
+
         【自社だけが持つ情報（事実。他サイトに無い価値なので最優先で使う）】
         #{insights_block(insights)}
 
@@ -884,7 +971,8 @@ class SeoArticlePipeline
 
         【設計ルール】
         - 検索した人が最初に知りたい答えを先に置き、見出しは読者が疑問を持つ順に並べる
-        - H2は#{h2_range}個。各H2は別々の疑問に答える。同じ主張の言い換えは禁止
+        - 「上位3記事が答えている項目」を、すべてどれかのH2の requirements にIDで割り当てる。各項目で上位の水準より具体的に答えられる構成にする
+        - H2の数は、項目を無理なく扱える数にする。各H2は別々の疑問に答える。同じ主張の言い換えは禁止
         - H2・H3にはメインキーワードか関連語句を不自然にならない範囲で含める。#{lang == :en ? "検索語句の形（例: import car from japan to kenya）のまま入れず、冠詞・大文字を整えた自然な英語にする（例: Importing a Car from Japan to Kenya）" : "検索語句の空白区切りのまま（例:「海外SEO 始め方」）見出しに入れず、自然な日本語にする（例:「海外SEOの始め方」）"}
         - H2・H3は1つ30字程度まで
         - 上位ページに共通する内容は網羅しつつ、足りない内容を最低1つのH2で扱う
@@ -901,7 +989,9 @@ class SeoArticlePipeline
         - 検索意図が費用・相場・期間など数値を求める場合、数値の事実を使う見出しを最初のH2にする
         - #{lang == :en ? "見出し・description・answer・example・faq など読者に見える文字列は、すべて自然な英語で書く。日本語を1文字も混ぜない" : "見出しは日本語で書き、不要な英単語を混ぜない"}
         - format は text / table / checklist / steps のどれか。比較は table、確認項目は checklist、手順は steps
-        - target_length は#{range.min}〜#{range.max}#{unit}の範囲で、上位記事の文字数も参考に、検索意図に答えるのに必要な最小限の長さにする
+        - table は記事全体で1つまで。一番比べて分かりやすくなる見出しだけに使い、ほかの見出しは文章・手順・チェックリストで説明する
+        - 罰則・罰金・違法性を中心にした見出しを作らない。読者が手続きとして守る必要があることは、対応の手順の中で短く触れる
+        - 文字数の目標は決めない。項目を上位記事より詳しく扱うのに必要な量を書き、同じ話の言い換えでは増やさない
         - faq は本文で扱わない細かい疑問を2〜3個。outline の answers・h3 と同じ疑問、本文の結論を聞き直すだけの質問は入れない
         - #{lang == :en ? "description は英語で140〜160文字（characters）。メインキーワードを自然な英語（冠詞・大文字を整えた形）にして前半に入れ、記事で分かることを具体的に書く" : "description は全角80〜120字。メインキーワードを自然な日本語にして前半に入れ、記事で分かることを具体的に書く"}
         - slug は英小文字のケバブケースで4語以上
@@ -917,9 +1007,8 @@ class SeoArticlePipeline
           "answer": "タイトルの疑問に対する結論（2文以内）",
           "description": "meta description",
           "slug": "english-kebab-case-slug",
-          "target_length": #{(range.min + range.max) / 2},
           "outline": [
-            { "h2": "見出し", "h3": ["小見出し"], "answers": "この見出しで答える疑問", "facts": ["F1"], "insights": ["I1"], "format": "text", "example": "本文に入れる具体物" }
+            { "h2": "見出し", "h3": ["小見出し"], "answers": "この見出しで答える疑問", "requirements": ["C1"], "facts": ["F1"], "insights": ["I1"], "format": "text", "example": "本文に入れる具体物" }
           ],
           "gaps": ["上位記事に無く、この記事で扱う論点"],
           "faq": [ { "q": "質問", "a": "回答の要点" } ]
@@ -932,7 +1021,7 @@ class SeoArticlePipeline
     # ==========================================================
     def write_article(column, prompt)
       2.times do
-        text = chat(prompt, json: false, max_tokens: 20_000, timeout: 420)
+        text = chat(prompt, json: false, max_tokens: 32_000, timeout: 600)
         text = clean_model_text(text, column.title)
         return text if text.present? && text.scan(/^## /).size >= 3
       end
@@ -941,9 +1030,9 @@ class SeoArticlePipeline
     end
 
     def writing_prompt(column, type, brief, research, lang, insights = [], related = [])
-      target = brief["target_length"].to_i
-      max = (target * 1.15).round
-      unit = lang == :en ? "words" : "字"
+      return writing_prompt_en(column, type, brief, research, insights, related) if lang == :en
+
+      requirements_by_id = Array(research[:requirements]).index_by { |r| r[:id] }
       language_rule = lang == :en ? "英語（自然なアメリカ英語）で書く。文字数は語数で数える" : "日本語で書く。です・ます調"
       facts_by_id = research[:facts].index_by { |f| f[:id] }
       insights_by_id = insights.index_by { |i| i[:id] }
@@ -958,6 +1047,7 @@ class SeoArticlePipeline
           "   答える疑問: #{h["answers"]}",
           "   形式: #{h["format"].presence || "text"}",
           ("   入れる具体物: #{h["example"]}" if h["example"].present?),
+          *Array(h["requirements"]).filter_map { |id| requirements_by_id[id.to_s] }.map { |r| "   上位記事を超える項目 #{r[:id]}: #{r[:question]}（上位の水準: #{r[:best]}）" },
           *fact_lines,
           *Array(h["insights"]).filter_map { |id| insights_by_id[id.to_s] }.map { |ins| "   自社情報 #{ins[:id]}: #{ins[:text]}" }
         ].compact.join("\n")
@@ -1002,7 +1092,8 @@ class SeoArticlePipeline
 
         【書き方（厳守）】
         - #{language_rule}
-        - 全体で約#{target}#{unit}、上限#{max}#{unit}。同じ内容の言い換え、一般論、前置きで字数を埋めない
+        - 文字数の目標・上限は無い。割り当てられた「上位記事を超える項目」すべてに、上位の水準より具体的に答えるのに必要な量を書く。短くまとめるために項目を省かない。同じ内容の言い換え、一般論、前置きで長くしない
+        - C1 などの項目IDは本文に書かない。上位記事の文章を写さず、自分の言葉で書く
         - 冒頭（見出しなし）は#{lang == :en ? "60〜90 words" : "200〜300字"}。最初の2文で結論を言い、続けてこの記事で分かることを1文で示す
         - タイトルが問い（「〜とは？」「〜すべき？」など）の場合は、冒頭の最初の文でその問いに直接答える（「〜とは」なら定義を書く）
         - 各H2の最初の1〜2文で、その見出しの答えを言い切る。その後に理由・具体例・手順・判断基準を書く
@@ -1012,6 +1103,8 @@ class SeoArticlePipeline
         - #{lang == :en ? "メインキーワードは検索語句の形（例: import car from japan to kenya）のまま文中に書かず、冠詞・前置詞・大文字を整えた自然な英語（例: import a car from Japan to Kenya）にして使う" : "メインキーワードは「海外SEO 始め方」のような検索語句の形（語句の間の空白）のまま文中に書かず、「海外SEOの始め方」のように自然な日本語にして使う"}
         - 冒頭の結論文には、使える事実に書かれた内容を使う場合だけIDを付ける
         - 形式が table の見出しにはMarkdown表を1つ（ヘッダー直下に |---| 行、列数をそろえる）、checklist は「- [ ] 」、steps は番号付きリストを入れ、前後に説明文を書く
+        - 表は記事全体で1つまで。形式が table でない見出しには表を入れない
+        - 罰則・罰金・違法性は大きく扱わない。使える事実にあり、読者がタイトルの目的を果たすために知る必要がある場合だけ、1か所で短く書き、どう対応すればよいかを続ける
         - 今日は#{today}。この日より前に済んだことを、これからの予定（「〜されます」「〜の予定です」）のように書かない
         - 使える事実のうち「※必ず使う」が付いたものは、数値と時期を変えずに必ず本文に入れる（この印と、指示の文そのものは本文に書かない）
         - 使える事実を使った文の末尾には [F1] のようにIDを付ける。同じ段落で同じIDは1回だけ付ける。IDの無い数値は書かない。数値が無い部分は「〜によって変わる」と条件で説明する
@@ -1057,8 +1150,18 @@ class SeoArticlePipeline
     # 採点は1回ごとのぶれが大きい（同じ記事で±10点）ため、2回採点して平均する
     def strict_evaluate(column, body, brief, insights = [], facts = [])
       sources = citation_sources(body, facts)
-      threads = 2.times.map { Thread.new { strict_evaluate_once(column, body, brief, insights, sources) } }
-      claims_thread = Thread.new { unsupported_first_hand_claims(body, insights, facts) }
+      # 記事の言語はスレッドごとの設定のため、採点用のスレッドにも引き継ぐ（引き継がないと英語記事を日本語の基準で採点してしまう）
+      language = Thread.current[:gpt_generation_language]
+      threads = 2.times.map do
+        Thread.new do
+          Thread.current[:gpt_generation_language] = language
+          strict_evaluate_once(column, body, brief, insights, sources)
+        end
+      end
+      claims_thread = Thread.new do
+        Thread.current[:gpt_generation_language] = language
+        unsupported_first_hand_claims(body, insights, facts)
+      end
       results = threads.map(&:value).compact
       results = [strict_evaluate_once(column, body, brief, insights, sources)].compact if results.empty?
       claims = claims_thread.value || []
@@ -1134,7 +1237,7 @@ class SeoArticlePipeline
         #{sources.presence || "（なし）"}
 
         【記事】
-        #{body.to_s.sub(/\n## (参考資料|References)\n.*\z/m, "").truncate(24_000)}
+        #{body.to_s.sub(/\n## (参考資料|References)\n.*\z/m, "").truncate(80_000)}
 
         【出力（JSONのみ）】
         { "unsupported": [ { "kind": "first_hand または citation", "quote": "記事の該当箇所（短く）", "reason": "一次情報・出典と違う点", "severity": "high または low" } ] }
@@ -1178,7 +1281,12 @@ class SeoArticlePipeline
       "abstract" => { axis: "usefulness", cut: 1, max: 3, label: "抽象的で何をすればよいか分からない" },
       "first_hand_unlinked" => { axis: "originality", cut: 2, max: 2, label: "一次情報が本文の判断に結び付いていない" },
       "first_hand_missing" => { axis: "originality", cut: 5, max: 1, label: "一次情報がほとんど使われていない" },
-      "generic" => { axis: "originality", cut: 3, max: 1, label: "独自の判断基準・視点がない" }
+      "generic" => { axis: "originality", cut: 3, max: 1, label: "独自の判断基準・視点がない" },
+      # 以下は英語記事の採点でだけ使う
+      "unnatural" => { axis: "readability", cut: 2, max: 4, label: "英語として不自然（翻訳調・同じ書き出しの繰り返し・断り書き）" },
+      "over_hedging" => { axis: "readability", cut: 2, max: 2, label: "予防線が多すぎて何をすればよいか分からない" },
+      "promotion" => { axis: "structure", cut: 3, max: 2, label: "サービスの宣伝の繰り返し" },
+      "fragmented" => { axis: "structure", cut: 2, max: 2, label: "中身の薄い小見出しが多い" }
     }.freeze
     AXIS_BASE = 18
 
@@ -1201,7 +1309,7 @@ class SeoArticlePipeline
       payload = {
         model: eval_model,
         messages: [
-          { role: "system", content: "あなたは専門メディアの編集長です。公開してよい品質かを厳しく判定し、指定のJSONだけを返します。" },
+          { role: "system", content: GptGenerationLocale.english? ? evaluation_system_prompt_en : "あなたは専門メディアの編集長です。公開してよい品質かを厳しく判定し、指定のJSONだけを返します。" },
           { role: "user", content: strict_evaluation_prompt(column, body, brief, insights, sources) }
         ],
         response_format: { type: "json_object" }
@@ -1242,6 +1350,8 @@ class SeoArticlePipeline
     end
 
     def strict_evaluation_prompt(column, body, brief, insights, sources = "")
+      return strict_evaluation_prompt_en(column, body, brief, insights, sources) if GptGenerationLocale.english?
+
       <<~PROMPT
         次の記事を、専門メディアの編集長として点検し、公開前に直すべき問題をすべて挙げてください。点数は付けなくてよい（問題の種類と数から計算します）。
         言い回しの好みや、書き足すとさらに良くなる点は問題にしない。同じ問題を別の言い方で2回挙げない。
@@ -1275,7 +1385,7 @@ class SeoArticlePipeline
         #{insights_block(insights)}
 
         【記事本文（全文）】
-        #{body.to_s.sub(/\{::options[^}]*\}\s*\z/, "").truncate(24_000)}
+        #{body.to_s.sub(/\{::options[^}]*\}\s*\z/, "").truncate(80_000)}
 
         【出力（JSONのみ）】
         {
@@ -1324,6 +1434,7 @@ class SeoArticlePipeline
         【記事】
         #{numbered}
       PROMPT
+      prompt = patch_prompt_en(issues, axes, research, insights, numbered, factual_only) if GptGenerationLocale.english?
 
       payload = {
         model: eval_model,
@@ -1389,39 +1500,10 @@ class SeoArticlePipeline
         【書き直す記事】
         #{raw}
       PROMPT
+      prompt = rewrite_prompt_en(evaluation, notes, issues, writing_prompt_text, raw) if GptGenerationLocale.english?
 
       text = clean_model_text(chat(prompt, json: false, max_tokens: 20_000, timeout: 420), column.title)
       text.present? && text.scan(/^## /).size >= 3 ? text : nil
-    end
-
-    # ==========================================================
-    # 4. 文字数調整
-    # ==========================================================
-    def enforce_length(body, brief, type, lang)
-      target = brief["target_length"].to_i
-      range = LENGTH_TARGETS.fetch(lang).fetch(type)
-      limit = [(target * 1.2).round, (range.max * 1.1).round].min
-      length = measure(body, lang)
-      return body if length <= limit
-
-      unit = lang == :en ? "words" : "字"
-      prompt = <<~PROMPT
-        次の記事は長すぎます（現在約#{length}#{unit}）。約#{target}#{unit}まで縮めてください。
-
-        【縮め方】
-        - 見出し（## と ###）、表、チェックリスト、[F1] などの出典IDはそのまま残す
-        - 重複している説明、一般論、前置き、言い換えを削る。結論・具体的な条件・手順・判断基準は残す
-        - 新しい事実や数値は足さない
-        - 本文のみを出力する
-
-        【記事】
-        #{body}
-      PROMPT
-
-      shorter = clean_model_text(chat(prompt, json: false, max_tokens: 16_000, timeout: 420), nil)
-      return body if shorter.blank? || shorter.scan(/^## /).size < body.scan(/^## /).size - 1
-
-      measure(shorter, lang) < length ? shorter : body
     end
 
     def measure(text, lang)
@@ -1587,6 +1669,7 @@ class SeoArticlePipeline
         読者の疑問に最短で正確に答え、確認できる事実だけを書きます。水増し、宣伝、作り話はしません。
         #{json ? "出力はJSONオブジェクトのみ。" : "出力は記事本文のMarkdownのみ。"}
       SYSTEM
+      system = system_prompt_en(json) if GptGenerationLocale.english?
 
       return anthropic_chat(model, system, prompt, max_tokens: max_tokens, timeout: timeout) if anthropic_model?(model)
       return gemini_chat(model, system, prompt, json: json, max_tokens: max_tokens, timeout: timeout) if gemini_model?(model)
@@ -1723,15 +1806,17 @@ class SeoArticlePipeline
     # ==========================================================
     # 上位記事の取得（見出しと文字数）
     # ==========================================================
+    # 検索上位から順に、本文を読めたページを3本集める（自社サイトと重複は除く）
     def competitor_pages(top_results, column, genre)
-      limit = competitor_page_limit
-      return [] if limit.zero? || top_results.blank?
-
       own_hosts = own_hosts_for(column, genre)
-      targets = top_results.reject { |r| own_hosts.include?(host_of(r[:url])) }.first(limit)
-      pages = targets.each_with_index.filter_map do |r, i|
+      targets = Array(top_results).uniq { |r| r[:url] }.reject { |r| own_hosts.include?(host_of(r[:url])) }
+      pages = []
+      targets.each do |r|
         page = fetch_page_outline(r[:url])
-        page&.merge(rank: i + 1, title: page[:title].presence || r[:title])
+        next if page.nil? || page[:chars] < SeoArticleCompetition::MIN_PAGE_CHARS
+
+        pages << page.merge(rank: pages.size + 1, title: page[:title].presence || r[:title])
+        break if pages.size == SeoArticleCompetition::REQUIRED_PAGES
       end
       Rails.logger.info("[SeoArticlePipeline] competitor pages fetched=#{pages.size}/#{targets.size}")
       pages
@@ -1789,8 +1874,29 @@ class SeoArticlePipeline
         url: url,
         title: doc.at_css("title")&.text.to_s.strip.truncate(80),
         chars: main.text.gsub(/\s+/, "").length,
+        text: page_text(main),
         headings: headings
       }
+    end
+
+    # 本文を、見出し・表の行・箇条書きの区切りが分かる形の文章にする
+    def page_text(main)
+      lines = main.css("h1, h2, h3, h4, p, li, tr, blockquote, dt, dd").filter_map do |node|
+        next if node.name == "p" && node.ancestors("li, td, th, blockquote, dd").any?
+        next if node.name == "li" && node.css("li").any?
+
+        text = node.name == "tr" ? node.css("th, td").map { |c| c.text.gsub(/\s+/, " ").strip }.join(" | ") : node.text.gsub(/\s+/, " ").strip
+        next if text.blank?
+
+        case node.name
+        when "h1", "h2", "h3", "h4" then "\n#{"#" * node.name[1].to_i} #{text}"
+        when "li" then "- #{text}"
+        else text
+        end
+      end
+      text = lines.join("\n").strip
+      text = main.text.gsub(/[ \t]+/, " ").gsub(/\s*\n\s*/, "\n").strip if text.length < main.text.gsub(/\s+/, "").length / 2
+      text.truncate(SeoArticleCompetition::MAX_PAGE_CHARS)
     end
 
     def competitors_block(pages)

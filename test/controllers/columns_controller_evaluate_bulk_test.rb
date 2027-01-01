@@ -44,7 +44,7 @@ class ColumnsControllerEvaluateBulkTest < ActionDispatch::IntegrationTest
     end
     @column.reload
     assert_equal 85.0, @column.quality_score.to_f
-    assert_equal "総評です / 総評です", @column.evaluation_metrics["feedback"]
+    assert_equal "上位3記事とは比べていません（点数は問題の少なさだけを示します）。総評です / 総評です", @column.evaluation_metrics["feedback"]
     assert_equal body, @column.body
     assert_equal updated_at.to_i, @column.updated_at.to_i
   end
