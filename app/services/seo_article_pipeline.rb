@@ -30,6 +30,7 @@ require "nokogiri"
 #   ARTICLE_REASONING_EFFORT         gpt-5系の推論量 low / medium / high（既定: medium）
 class SeoArticlePipeline
   PRICE_NOTE = "各社の公式サイトで確認した内容です。"
+  PRICE_NOTE_EN_HEAD = "*Prices and terms were checked on each company's official website in"
   class GenerationCancelledError < StandardError; end
   # 厳格な採点で基準点に届かなかった（元の本文は変えない）
   class QualityGateError < StandardError
@@ -66,6 +67,7 @@ class SeoArticlePipeline
 
   class << self
     include SeoArticlePipelineEnPrompts
+    include SeoArticleFlowEn
     include SeoArticleCompetition
     include SeoArticleFlow
     def enabled?
@@ -150,11 +152,10 @@ class SeoArticlePipeline
       ArticleRunReport.track(column, strict: strict, run: resume || improve) do |report|
         if improve
           improve_flow!(column, report)
-        elsif GptGenerationLocale.english?
-          generate_article!(column, strict: strict)
         else
           raise "タイトルが空です" if column.title.blank?
 
+          # 日本語も英語も同じ流れで作る（英語は指示と文章の確かめ方だけが英語用になる）
           run_flow!(column, report, strict: strict)
         end
       rescue GenerationCancelledError, GenerateColumnBodyJob::StopRequested, SeoArticleFlow::WaitError, GenerationQuota::ExceededError
@@ -1350,7 +1351,7 @@ class SeoArticlePipeline
 
     # 末尾の注記はプログラムが付けたもの。点検のAIが作り話と取り違えても、問題に数えない
     def about_price_note?(quote)
-      quote.to_s.include?(PRICE_NOTE.first(14)) || quote.to_s.start_with?("※各社の料金と条件は")
+      quote.to_s.include?(PRICE_NOTE.first(14)) || quote.to_s.start_with?("※各社の料金と条件は") || quote.to_s.include?("were checked on each company's official website")
     end
 
     # 運営者自身の結果として書かれた文が、登録された一次情報に本当にあるかを1文ずつ確かめる（作り話の検出）
@@ -1724,7 +1725,10 @@ class SeoArticlePipeline
       end
       replaced = replaced.gsub(/(［\d+］)\1+/, "\\1").gsub(/( \[\d+\])\1+/, "\\1")
 
-      replaced = "#{replaced.rstrip}\n\n※各社の料金と条件は、#{Time.current.strftime("%Y年%-m月")}に#{PRICE_NOTE}" if unnamed
+      if unnamed
+        note = lang == :en ? "#{PRICE_NOTE_EN_HEAD} #{Time.current.strftime("%B %Y")}." : "※各社の料金と条件は、#{Time.current.strftime("%Y年%-m月")}に#{PRICE_NOTE}"
+        replaced = "#{replaced.rstrip}\n\n#{note}"
+      end
       return replaced if order.empty?
 
       heading = lang == :en ? "References" : "参考資料"

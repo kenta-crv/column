@@ -562,6 +562,8 @@ module GenreRegistry
       en: "Japanese used car export",
       host: ["japan-export.pro"],
       service_name: "JAPAN Export",
+      # 同業他社（輸出業者）のサイトは情報が古くずれるため、材料は政府・国際機関の公式資料だけから取る
+      source_policy: "government",
       columns_index_description: "日本の中古車を海外の会社が仕入れるときの解説です。車の探し方、マッチの流れ、輸出費用の考え方をまとめています。",
       strong_points: "海外の会社の「この車がほしい」に、日本の中古車会社が提供を申し出ます。申し出があると両社のメッセージが始まり、自動翻訳で条件をすり合わせます。",
       keywords: ["日本車 輸出", "中古車 輸出", "日本車 仕入れ", "中古車 マッチング", "JAPAN Export"],
@@ -800,6 +802,7 @@ module GenreRegistry
 
       # 管理画面に入力欄が無い設定は、コードの値を使う（料金のあるページの場所など）
       hash[:service_paths] = hash[:service_paths].presence || fallback[:service_paths] if fallback[:service_paths]
+      hash[:source_policy] = hash[:source_policy].presence || fallback[:source_policy] if fallback[:source_policy]
       hash[:en] = hash[:en].presence || fallback[:en]
       %i[keywords_en strong_points_en columns_index_description_en].each do |field|
         hash[field] = hash[field].presence || fallback[field]

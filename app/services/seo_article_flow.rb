@@ -26,14 +26,40 @@ module SeoArticleFlow
   SERPER_URL = "https://google.serper.dev/search"
   SKIP_PATHS = %r{/(?:service|services|product|products|price|pricing|plan|plans|lp|contact|company)(?:/|\z)}i # 記事ではなく、会社のサービス・料金の案内ページ
   PUBLIC_HOSTS = /\.(?:go|lg|or|ac)\.jp\z|\.gov\z|\.edu\z/
+  # 政府・国際機関の公式サイト（国ごとの政府ドメインと、主な国際機関）
+  GOVERNMENT_HOSTS = /(?:\A|\.)(?:gov|go|gob|gouv|govt|gv|gc|government|mil)\.[a-z]{2}\z|\.(?:gov|int|mil)\z|(?:\A|\.)(?:europa\.eu|imo\.org|wcoomd\.org|wto\.org|unece\.org|canada\.ca)\z/
   SKIP_HOSTS = /(?:\A|\.)(?:youtube\.com|x\.com|twitter\.com|facebook\.com|instagram\.com|tiktok\.com|amazon\.co\.jp|rakuten\.co\.jp|google\.com|yahoo\.co\.jp|wikipedia\.org)\z/
+
+  # ----------------------------------------------------------
+  # 言語（英語の記事は、指示と文章の確かめ方だけを SeoArticleFlowEn の英語用に替える。流れは同じ）
+  # ----------------------------------------------------------
+  def flow_lang
+    GptGenerationLocale.english? ? :en : :ja
+  end
+
+  def flow_en?
+    flow_lang == :en
+  end
+
+  def money_re = flow_en? ? SeoArticleFlowEn::EN_MONEY : MONEY
+  def win_number_re = flow_en? ? SeoArticleFlowEn::EN_WIN_NUMBER : WIN_NUMBER
+  def calculation_re = flow_en? ? SeoArticleFlowEn::EN_CALCULATION : CALCULATION
+  def excuses_re = flow_en? ? SeoArticleFlowEn::EN_EXCUSES : EXCUSES
+  def absence_sentence_re = flow_en? ? SeoArticleFlowEn::EN_ABSENCE_SENTENCE : ABSENCE_SENTENCE
+  def own_absence_re = flow_en? ? SeoArticleFlowEn::EN_OWN_ABSENCE : OWN_ABSENCE
+  def dangling_re = flow_en? ? SeoArticleFlowEn::EN_DANGLING : DANGLING
+  def title_aspects = flow_en? ? SeoArticleFlowEn::EN_TITLE_ASPECTS : TITLE_ASPECTS
+
+  def flow_number(text)
+    flow_en? ? normalize_number_en(text) : normalize_number(text)
+  end
 
   # ----------------------------------------------------------
   # 全体
   # ----------------------------------------------------------
   def run_flow!(column, report, strict:)
     type = column.article_type.to_s == "pillar" ? "pillar" : "child"
-    genre = resolve_genre(column, :ja)
+    genre = resolve_genre(column, flow_lang)
     related = related_articles(column, type)
     assign_target_keyword(column)
     notes = market_notes(genre, column)
@@ -51,7 +77,7 @@ module SeoArticleFlow
     report.save_args = { type: type, genre: genre, brief: brief }
 
     raw = flow_stage(column, report, "draft") do
-      text = write_article(column, writing_prompt(column, type, brief, research, :ja, insights, related))
+      text = write_article(column, writing_prompt(column, type, brief, research, flow_lang, insights, related))
       text && { "raw" => text }
     end["raw"]
 
@@ -73,7 +99,7 @@ module SeoArticleFlow
     raise ArgumentError, "直すための材料が残っていません" if best.blank? || progress["plan"].blank?
 
     type = column.article_type.to_s == "pillar" ? "pillar" : "child"
-    genre = resolve_genre(column, :ja)
+    genre = resolve_genre(column, flow_lang)
     insights = progress["own"] ? flow_insights(progress["own"]) : original_insights(genre, column)
     related = related_articles(column, type)
     notes = market_notes(genre, column)
@@ -124,6 +150,7 @@ module SeoArticleFlow
   # 1・2. 検索順位と、上位3記事の本文
   # ----------------------------------------------------------
   def top_articles(column, genre)
+    @flow_country = flow_en? ? en_country(column) : nil
     keyword = target_keyword_for(column) || column.title
     own = own_hosts_for(column, genre)
     pages = []
@@ -169,14 +196,15 @@ module SeoArticleFlow
     ranked = serper_ranking(query)
     return ranked if ranked && ranked.first.any?
 
-    [ai_ranking(query), ["#{query} とは", "#{query} 比較"]]
+    [ai_ranking(query), flow_en? ? ["#{query} guide", "#{query} cost"] : ["#{query} とは", "#{query} 比較"]]
   end
 
   def serper_ranking(query)
     key = ENV["SERPER_API_KEY"].to_s.strip
     return nil if key.empty?
 
-    data = post_json(SERPER_URL, { q: query, gl: "jp", hl: "ja", num: MAX_RANK }, read_timeout: 30, headers: { "X-API-KEY" => key })
+    locale = flow_en? ? { gl: @flow_country || "us", hl: "en" } : { gl: "jp", hl: "ja" }
+    data = post_json(SERPER_URL, { q: query, num: MAX_RANK }.merge(locale), read_timeout: 30, headers: { "X-API-KEY" => key })
     return nil unless data.is_a?(Hash)
 
     [Array(data["organic"]).sort_by { |r| r["position"].to_i }.map { |r| { "title" => r["title"].to_s, "url" => r["link"].to_s } },
@@ -187,8 +215,8 @@ module SeoArticleFlow
   def ai_ranking(query)
     payload = {
       model: research_model,
-      input: "web_searchで「#{query}」を日本語で検索し、検索結果に出た記事ページ（会社の料金ページ・広告・動画・SNSを除く）を、表示された順に最大10件、JSONだけで返してください。\n{ \"results\": [ { \"title\": \"\", \"url\": \"https://...\" } ] }",
-      tools: [{ type: "web_search", user_location: { type: "approximate", country: "JP" } }],
+      input: flow_en? ? ai_ranking_prompt_en(query) : "web_searchで「#{query}」を日本語で検索し、検索結果に出た記事ページ（会社の料金ページ・広告・動画・SNSを除く）を、表示された順に最大10件、JSONだけで返してください。\n{ \"results\": [ { \"title\": \"\", \"url\": \"https://...\" } ] }",
+      tools: [{ type: "web_search", user_location: { type: "approximate", country: flow_en? ? (@flow_country || "us").upcase : "JP" } }],
       max_tool_calls: 2
     }
     payload[:reasoning] = { effort: "low" } if reasoning_model?(research_model)
@@ -210,7 +238,7 @@ module SeoArticleFlow
 
   def mark_title_questions(rows, title)
     rows = rows.map(&:dup)
-    TITLE_ASPECTS.each do |name, words|
+    title_aspects.each do |name, words|
       next unless title.match?(words)
 
       found = rows.select { |r| r["question"].to_s.match?(words) }
@@ -218,17 +246,19 @@ module SeoArticleFlow
         found.max_by { |r| [r["core"] == true ? 1 : 0, r["pages"].size] }["core"] = true
       else
         part = title.split(/[｜|：:？?！!]/).find { |t| t.match?(words) }.to_s.strip
-        rows << { "question" => "「#{part}」について、#{name}は具体的にどうなるか？", "best" => "", "need" => "#{part}が分かる公式の料金・条件・公開記録", "pages" => [], "core" => true }
+        rows << (flow_en? ? title_question_en(part, name) : { "question" => "「#{part}」について、#{name}は具体的にどうなるか？", "best" => "", "need" => "#{part}が分かる公式の料金・条件・公開記録", "pages" => [], "core" => true })
       end
     end
     # 費用を約束する題名では、金額の材料を必ず集める
-    rows.each { |r| r["need"] = "公式サイトの料金（3〜5件。題名で比べるものごとに1件以上）" if r["core"] == true && r["need"].blank? && r["question"].match?(TITLE_ASPECTS["費用"]) }
+    cost = title_aspects[flow_en? ? "cost" : "費用"]
+    cost_need = flow_en? ? "official prices or fees (3–5 sources, at least one for each option the title compares)" : "公式サイトの料金（3〜5件。題名で比べるものごとに1件以上）"
+    rows.each { |r| r["need"] = cost_need if r["core"] == true && r["need"].blank? && r["question"].match?(cost) }
     rows
   end
 
   def read_questions(column, pages)
     current = column.generated_body? ? article_text(column.body) : nil
-    prompt = <<~PROMPT
+    prompt = flow_en? ? read_questions_prompt_en(column, pages, current) : <<~PROMPT
       検索上位の記事の本文を最後まで読み、読者の疑問と、上位記事がどこまで答えているかを表にしてください。
       #{SeoArticleCompetition::UNTRUSTED_NOTE}
 
@@ -276,7 +306,7 @@ module SeoArticleFlow
     return { "list" => [] } if pages.empty?
 
     text = pages.map { |p| "【#{p[:title]}】\n#{p[:text].to_s.truncate(8_000)}" }.join("\n\n")
-    prompt = <<~PROMPT
+    prompt = flow_en? ? own_information_prompt_en(column, text) : <<~PROMPT
       次は、自社サービスのページです。記事「#{column.title}」の読者が、自分に合うかを判断するのに役立つ事実だけを取り出してください。
       #{SeoArticleCompetition::UNTRUSTED_NOTE}
 
@@ -292,7 +322,8 @@ module SeoArticleFlow
     PROMPT
     digits = ->(t) { t.to_s.tr("０-９", "0-9").delete(",，").scan(/\d+/) }
     known = digits.call(text)
-    priced = text.match?(/[0-9０-９]\s*円/)
+    price_re = flow_en? ? SeoArticleFlowEn::EN_MONEY : /[0-9０-９]\s*円/
+    priced = text.match?(price_re)
     list = nil
     # 料金が載っているページなのに料金が1つも取れなかったときは、もう1回だけ取り出す
     2.times do
@@ -300,8 +331,8 @@ module SeoArticleFlow
       return nil unless data.is_a?(Hash)
 
       list = Array(data["facts"]).map(&:to_s).map(&:strip).reject(&:empty?).select { |f| (digits.call(f) - known).empty? }
-                                 .reject { |f| f.match?(OWN_ABSENCE) }.first(8)
-      break if !priced || list.any? { |f| f.match?(/[0-9０-９]\s*円/) }
+                                 .reject { |f| f.match?(own_absence_re) }.first(8)
+      break if !priced || list.any? { |f| f.match?(price_re) }
     end
     { "list" => list }
   end
@@ -340,7 +371,13 @@ module SeoArticleFlow
   def gather_facts(column, genre, questions, insights, notes, again: false)
     min_year = source_min_year(notes, column.prompt)
     must = questions.select { |q| q["must"] }
-    prompt = <<~PROMPT
+    government = government_sources?(genre)
+    prompt = if flow_en?
+               gather_facts_prompt_en(column, must, insights, notes, min_year, again, government: government)
+             elsif government
+               gather_facts_government_prompt(column, must, insights, notes, min_year, again)
+             else
+               <<~PROMPT
       記事「#{column.title}」に使う材料を、web_searchで集めてください。最後にJSONだけを返します。
 
       【材料が必要な疑問】
@@ -370,10 +407,11 @@ module SeoArticleFlow
 
       【出力（JSONのみ）】
       { "facts": [ { "for": ["Q1"], "fact": "事実（1〜2文）", "source_title": "ページ名・発行元", "source_url": "https://...", "published_at": "YYYY-MM（分からなければ空）", "kind": "vendor（同じ業種の会社の料金・サービス） / market / law / spec / general" } ] }
-    PROMPT
+               PROMPT
+             end
     payload = {
       model: research_model, input: prompt,
-      tools: [{ type: "web_search", user_location: { type: "approximate", country: "JP" } }],
+      tools: [{ type: "web_search", user_location: { type: "approximate", country: flow_en? ? en_country(column).upcase : "JP" } }],
       max_tool_calls: 5, include: ["web_search_call.action.sources"]
     }
     payload[:reasoning] = { effort: "low" } if reasoning_model?(research_model)
@@ -385,10 +423,52 @@ module SeoArticleFlow
     return nil unless data.is_a?(Hash)
 
     facts = sourced_facts(data["facts"], urls.map { |u| host_of(u) }.compact.uniq)
+    facts = facts.select { |f| government_host?(f[:source_url]) } if government # 政府・国際機関の資料だけを残す
     facts = drop_outdated_facts(facts, min_year, column).first(18)
     facts = with_prompt_facts(column, facts)
     targets = Array(data["facts"]).select { |f| f.is_a?(Hash) }.to_h { |f| [f["fact"].to_s.strip.truncate(300), Array(f["for"]).map(&:to_s)] }
     { "list" => facts.map { |f| f.transform_keys(&:to_s).merge("for" => targets[f[:fact]] || []) } }
+  end
+
+  # ジャンルが「材料は政府の資料だけ」と決めているか（日本車輸出など、同業他社の情報が古い分野）
+  def government_sources?(genre)
+    genre.dig(:genre_data, :source_policy).to_s == "government"
+  end
+
+  def government_host?(url)
+    host_of(url).to_s.match?(GOVERNMENT_HOSTS)
+  end
+
+  def gather_facts_government_prompt(column, must, insights, notes, min_year, again)
+    <<~PROMPT
+      記事「#{column.title}」に使う材料を、web_searchで集めてください。最後にJSONだけを返します。
+
+      【材料が必要な疑問】
+      #{must.map { |q| "- #{q["id"]} #{q["question"]}\n  集めるもの: #{q["need"].presence || "答えの根拠になる具体的な事実"}" }.join("\n")}
+
+      【運営者がすでに持っている情報（調べなくてよい）】
+      #{insights_block(insights)}
+
+      【現在の状況】
+      #{notes.presence || "（なし）"}
+
+      【この記事への指示】
+      #{research_instructions(column.prompt).presence || "なし"}
+
+      【集め方】
+      - 材料は政府機関（税関・運輸当局・歳入当局・基準認証機関など）と国際機関（IMOなど）の公式サイトだけから取る
+      - 記事が特定の国への輸入を扱うときは、その国の政府機関の最新の公式ページを使う。日本側の輸出手続きは日本の税関・国土交通省のページを使う
+      - 輸出業者・販売店・フォワーダー・比較サイト・まとめ記事・ブログの情報は使わない（情報が古くずれるため）
+      - 金額は、関税・税金・手数料など政府が公表しているものだけを使う。運賃の相場は集めない
+      #{"- 前回の検索では見つからなかった。検索語を2〜3通りに変えて探す" if again}
+      - 1件の fact には1つの資料のことだけを書く。機関名、金額、通貨、条件、対象、施行日を省かない
+      - ページに書かれていないことを推測で書かない。見つからない疑問は返さなくてよい
+      #{min_year ? "- #{min_year}年以降に公開・更新された資料を使う" : "- 今有効な内容を使い、古い年度の数値を最新のように書かない"}
+      - 全部で10〜18件
+
+      【出力（JSONのみ）】
+      { "facts": [ { "for": ["Q1"], "fact": "事実（1〜2文）", "source_title": "ページ名・発行機関", "source_url": "https://...", "published_at": "YYYY-MM（分からなければ空）", "kind": "law / spec / general" } ] }
+    PROMPT
   end
 
   def flow_research(column, questions, facts, notes)
@@ -402,6 +482,7 @@ module SeoArticleFlow
   # 同業他社の料金などは、会社名とリンクを出さずに使う（自社の記事から他社へ読者を送らないため）
   def other_company_fact?(fact)
     return false if fact[:required] || fact[:kind].to_s == "given"
+    return false if government_host?(fact[:source_url])
 
     fact[:kind].to_s.start_with?("vendor") || (%w[market general].include?(fact[:kind].to_s) && !host_of(fact[:source_url]).to_s.match?(PUBLIC_HOSTS))
   end
@@ -411,7 +492,7 @@ module SeoArticleFlow
   # ----------------------------------------------------------
   def plan_article(column, type, genre, questions, research, insights, related)
     must = questions.select { |q| q["must"] }
-    prompt = <<~PROMPT
+    prompt = flow_en? ? plan_prompt_en(column, genre, questions, research, insights, related) : <<~PROMPT
       次の材料だけを使って、記事の設計書をJSONで作ってください。
 
       【タイトル】#{column.title}
@@ -476,7 +557,7 @@ module SeoArticleFlow
 
   # 割り当ての漏れと重複を、AIにやり直させずに直す
   def tidy_plan(data, must, research, insights)
-    outline = Array(data["outline"]).select { |h| h.is_a?(Hash) && h["h2"].present? && !h["h2"].to_s.match?(/よくある質問|まとめ/) }
+    outline = Array(data["outline"]).select { |h| h.is_a?(Hash) && h["h2"].present? && !h["h2"].to_s.match?(/よくある質問|まとめ|\AFrequently Asked Questions\z|\ASummary\z/i) }
     { "requirements" => nil, "facts" => research[:facts].map { |f| f[:id] }, "insights" => insights.map { |i| i[:id] } }.each do |key, allowed|
       used = []
       outline.each do |h|
@@ -530,7 +611,11 @@ module SeoArticleFlow
   # 表の行の金額が、ほとんど自社のプランの金額だけなら、読者の比較にならない
   def own_only_table(text, insights)
     rows = text.to_s.lines.grep(/\A\s*\|/).reject { |l| l.match?(/\A\s*\|[\s:|-]+\|?\s*\z/) }.drop(1)
-    amounts = ->(t) { t.scan(/[0-9０-９][0-9０-９,，]*\s*円/).map { |n| normalize_number(n) } - [normalize_number("0円")] }
+    amounts = if flow_en?
+                ->(t) { t.scan(SeoArticleFlowEn::EN_MONEY).map { |n| normalize_number_en(n) }.reject { |n| n.start_with?("0.0") } }
+              else
+                ->(t) { t.scan(/[0-9０-９][0-9０-９,，]*\s*円/).map { |n| normalize_number(n) } - [normalize_number("0円")] }
+              end
     own = amounts.call(insights.join(" "))
     priced = rows.select { |l| amounts.call(l).any? }
     return [] if own.empty? || priced.size < 2 || priced.any? { |l| (amounts.call(l) - own).any? }
@@ -542,8 +627,9 @@ module SeoArticleFlow
     blocks = text.split(/\n{2,}/)
     blocks.each_with_index.filter_map do |b, i|
       lines = b.lines.map(&:strip)
-      broken = lines.each_cons(2).find { |x, y| x.match?(/(?:次|以下|下)の(?:式|計算式)[^。]{0,20}。?\z/) && y.match?(/\A\d+\.\s/) && !y.match?(/[＝=÷×]/) }&.first
-      broken ||= lines.last if !b.start_with?("#") && lines.last.to_s.match?(DANGLING) && (blocks[i + 1].nil? || blocks[i + 1].start_with?("#"))
+      formula = flow_en? ? /(?:the following|this) (?:formula|calculation)[^.]{0,20}[:.]?\z/i : /(?:次|以下|下)の(?:式|計算式)[^。]{0,20}。?\z/
+      broken = lines.each_cons(2).find { |x, y| x.match?(formula) && y.match?(/\A\d+\.\s/) && !y.match?(/[＝=÷×]/) }&.first
+      broken ||= lines.last if !b.start_with?("#") && lines.last.to_s.match?(dangling_re) && (blocks[i + 1].nil? || blocks[i + 1].start_with?("#"))
       broken && "文の続きが抜けている: 「#{broken.truncate(80)}」"
     end
   end
@@ -562,9 +648,9 @@ module SeoArticleFlow
 
   # 決めた答えの数字が本文に半分も無ければ、書き忘れとみなす（AIを使わない）
   def missing_wins(raw, brief)
-    have = raw.to_s.scan(WIN_NUMBER).map { |n| normalize_number(n) }
+    have = raw.to_s.scan(win_number_re).map { |n| flow_number(n) }
     plan_wins(brief).select do |w|
-      numbers = w[:text].scan(WIN_NUMBER).map { |n| normalize_number(n) }.uniq
+      numbers = w[:text].scan(win_number_re).map { |n| flow_number(n) }.uniq
       numbers.size >= 2 && wrong_calculations(w[:text]).empty? && (numbers & have).size < numbers.size / 2.0
     end
   end
@@ -574,6 +660,8 @@ module SeoArticleFlow
 
   # 「30,000円÷43円＝約698件」のような式を計算し直し、答えが合わないものを返す（読み取れない式は見逃す）
   def wrong_calculations(text)
+    return wrong_calculations_en(text) if flow_en?
+
     text.to_s.gsub("**", "").scan(EXPRESSION).filter_map do |left, _about, number, unit, tail|
       next if tail.match?(/[＋+×÷－−〜~]/) || left.match?(/[〜~]/)
 
@@ -639,7 +727,7 @@ module SeoArticleFlow
 
   def known_numbers(research, insights, column)
     texts = research[:facts].map { |f| f[:fact] } + Array(research[:win_texts]) + insights.map { |i| i[:text] } + [column.title, column.prompt, research[:market_notes]]
-    texts.join("\n").scan(MONEY).map { |n| normalize_number(n) }.uniq
+    texts.join("\n").scan(money_re).map { |n| flow_number(n) }.uniq
   end
 
   def normalize_number(text)
@@ -662,7 +750,11 @@ module SeoArticleFlow
 
       removed << "2つ目の表を箇条書きにしました"
       head, *rows = lines.reject.with_index { |_, i| i == 1 }.map { |l| l.gsub(/\A\||\|\z/, "").split("|").map(&:strip) }
-      rows.map { |r| "- #{r[0]}：#{r.drop(1).each_with_index.map { |c, i| "#{head[i + 1]}は#{c}" }.join("、")}" }.join("\n")
+      if flow_en?
+        rows.map { |r| "- #{r[0]}: #{r.drop(1).each_with_index.map { |c, i| "#{head[i + 1]} #{c}" }.join("; ")}" }.join("\n")
+      else
+        rows.map { |r| "- #{r[0]}：#{r.drop(1).each_with_index.map { |c, i| "#{head[i + 1]}は#{c}" }.join("、")}" }.join("\n")
+      end
     end.join("\n\n")
   end
 
@@ -673,7 +765,7 @@ module SeoArticleFlow
     # 計算例のある小見出しでは、計算で出た数字を残す
     groups = blocks.slice_when { |_, b| b.start_with?("#") }.to_a
     groups.flat_map do |group|
-      example = group.join("\n").match?(CALCULATION)
+      example = group.join("\n").match?(calculation_re)
       before = removed.size
       kept_blocks = group.filter_map do |block|
         next block if block.start_with?("#", "|", ">", "```")
@@ -686,7 +778,7 @@ module SeoArticleFlow
             seen << s if reason.nil? && s.length >= 25
             reason
           end
-          kept.empty? ? nil : "#{prefix}#{kept.join}".rstrip
+          kept.empty? ? nil : "#{prefix}#{kept.join(flow_en? ? " " : "")}".rstrip
         end.join("\n").presence
       end
       question = group.first.to_s.match?(/\A### .+[？?]\z/)
@@ -699,12 +791,14 @@ module SeoArticleFlow
   end
 
   def sentences(line)
+    return sentences_en(line).map(&:strip) if flow_en?
+
     line.to_s.chomp.scan(/.+?。(?:\s*\[[FI]\d+(?:\s*[,、]\s*[FI]\d+)*\])*|.+\z/)
   end
 
   def bad_sentence(sentence, known, example, seen)
-    return "読者に関係のない言い訳" if sentence.match?(EXCUSES) || sentence.match?(ABSENCE_SENTENCE)
-    return "材料に無い金額・割合" if !example && sentence.scan(MONEY).any? { |n| known.exclude?(normalize_number(n)) }
+    return "読者に関係のない言い訳" if sentence.match?(excuses_re) || sentence.match?(absence_sentence_re)
+    return "材料に無い金額・割合" if !example && sentence.scan(money_re).any? { |n| known.exclude?(flow_number(n)) }
     return "同じ説明のくり返し" if sentence.length >= 25 && seen.any? { |o| o.scan(/[0-9０-９]+/) == sentence.scan(/[0-9０-９]+/) && similarity(o, sentence) >= 0.75 }
 
     nil
@@ -731,7 +825,7 @@ module SeoArticleFlow
   # ----------------------------------------------------------
   def check_article(column, raw, type, brief, research, insights, questions, related, runs: 1)
     raw, removed = clean_article(raw, research, insights, column)
-    body = finalize_body(raw, research, type, :ja, brief)
+    body = finalize_body(raw, research, type, flow_lang, brief)
     evaluation = strict_evaluate(column, body, brief, insights, research[:facts], questions: questions, runs: runs)
     return nil if evaluation.nil?
 
@@ -775,6 +869,8 @@ module SeoArticleFlow
   end
 
   def questions_prompt(questions)
+    return questions_prompt_en(questions) if flow_en?
+
     <<~PROMPT
 
       【上位記事との比較】
@@ -859,7 +955,7 @@ module SeoArticleFlow
     return nil if todo.empty?
 
     facts = facts_block(research[:facts])
-    prompt = <<~PROMPT
+    prompt = flow_en? ? rewrite_chapters_prompt_en(column, chapters, todo, research, insights) : <<~PROMPT
       記事「#{column.title}」の、次の章だけを書き直してください。ほかの章は変えません。
 
       【ほかの章の見出し（ここで扱う内容は書かない）】

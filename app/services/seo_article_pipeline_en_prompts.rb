@@ -22,7 +22,8 @@ module SeoArticlePipelineEnPrompts
     facts.map do |f|
       date = f[:source_date].present? ? ", published/updated #{f[:source_date]}" : ""
       must = f[:required] ? " [MUST USE]" : ""
-      "#{f[:id]}: #{f[:fact]} (Source: #{f[:source_title]}#{date})#{must}"
+      unnamed = f[:unnamed] ? " [DO NOT NAME THE COMPANY]" : ""
+      "#{f[:id]}: #{f[:fact]} (Source: #{f[:source_title]}#{date})#{must}#{unnamed}"
     end.join("\n")
   end
 
@@ -229,7 +230,8 @@ module SeoArticlePipelineEnPrompts
         "   Answers: #{h["answers"]}",
         "   Format: #{h["format"].presence || "text"}",
         ("   Include: #{h["example"]}" if h["example"].present?),
-        *Array(h["requirements"]).filter_map { |id| requirements_by_id[id.to_s] }.map { |r| "   Must beat the top pages on #{r[:id]}: #{r[:question]} (their level: #{r[:best]})" },
+        *Array(h["requirements"]).filter_map { |id| requirements_by_id[id.to_s] }.map { |r| "   Must answer #{r[:id]}: #{r[:question]}#{" (level the top pages reach: #{r[:level].presence || r[:best]}. Answer more concretely than this.)" if (r[:level].presence || r[:best]).present?}" },
+        *Array(h["wins"]).select { |w| w.is_a?(Hash) && w["text"].present? && SeoArticlePipeline.wrong_calculations_en(w["text"]).empty? }.map { |w| "   Answer that beats the top pages (include its formula, figures and wording in full) #{w["id"]}: #{w["text"]}" },
         *fact_lines,
         *Array(h["insights"]).filter_map { |id| insights_by_id[id.to_s] }.map { |ins| "   Publisher information #{ins[:id]}: #{ins[:text]}" }
       ].compact.join("\n")
@@ -286,8 +288,11 @@ module SeoArticlePipelineEnPrompts
       - Do not use: "In this article", "This guide will", "It is important to note", "In conclusion", "delve", "navigate", "landscape", "crucial", "Furthermore", "Moreover". Do not end paragraphs with vague lines such as "This is essential for success."
 
       Structure
-      - There is no length target or limit. Answer every "Must beat" item more concretely than the top pages do, and never drop an item to save space. Do not pad with restatements, background or generic advice.
-      - Never write item IDs such as C1. Do not copy wording from the top pages.
+      - There is no length target or limit. Answer every "Must answer" question in the plan as concretely as a reader needs to act on it, and never drop a question to save space. Do not pad with restatements, background or generic advice.
+      - Never write question IDs such as Q1. Do not copy wording from the top pages; write in your own words.
+      - Write only what the reader needs. Never write what could not be found, the limits of public information, why something cannot be compared, or how the article was made.
+      - Use each amount and each company example in the one section it is assigned to. Do not repeat it in another section.
+      - In calculations, use × and ÷ and write the result after "=" (for example: USD 1,150 × 4 cars = USD 4,600). Label assumed figures with "assume".
       - Opening (no heading): 60–90 words. Answer the title in the first two sentences, then say in one sentence what the reader will be able to do.
       - If the title is a question, the first sentence answers it directly.
       - Use the plan's "## " and "### " headings exactly, one per line, followed by a blank line. Do not add headings, an H1 or a table of contents.
@@ -295,6 +300,7 @@ module SeoArticlePipelineEnPrompts
       - Never repeat the opening sentence of a section at the start of its first H3, and never restate a point another section has already made. Refer back briefly instead.
       - Each H3 needs at least one full paragraph of real content. Do not create an H3 for one or two sentences.
       - Table sections get one Markdown table (with a |---| row under the header) plus a sentence before and after it. Do not explain each table row again in the text. Checklist sections use "- [ ] ". Steps sections use a numbered list.
+      - Use at most one table in the whole article, and only in the section whose format is table.
       - Each section must contain the concrete item listed under "Include". Mark samples and illustrations as examples; never present them as real cases.
       - End the body by telling the reader the first concrete step to take.
 
@@ -302,7 +308,8 @@ module SeoArticlePipelineEnPrompts
       - Put the fact ID at the end of any sentence that uses that fact, like [F1]. Use each ID only once per paragraph. Never write a number that has no fact ID.
       - Attribute naturally inside the sentence, the way a journalist would: "Tanzania's Excise Act sets an extra 15% duty on cars more than eight years old [F2]." Never write "the cited Act", "the cited proposal", "as cited", "not presented here as" or similar disclaimers.
       - Where a fact is a proposal rather than law, say so once, in plain words ("a proposal in the 2026 Finance Bill would raise this to 20%"). Do not repeat the caveat.
-      - Figures from companies, blogs or research firms are attributed to their publisher, not stated as general fact.
+      - For facts marked [DO NOT NAME THE COMPANY], never write the company or service name. Describe the offer by its terms and price instead ("one exporter charges USD 1,150 for RoRo to Dar es Salaam, including ..."). When there are several, set them side by side to show the range. Keep the fact ID.
+      - Other figures from companies, blogs or research firms are attributed to their publisher, not stated as general fact.
       - If a fact covers something broader than the article topic, say what it covers.
       - Use one qualifier per claim at most. Where a fact is missing, say what the outcome depends on and what the reader should do to find out, once, instead of hedging every sentence.
       - Use every fact marked [MUST USE] with its exact figures and dates (do not write the marker itself).
@@ -314,8 +321,8 @@ module SeoArticlePipelineEnPrompts
       - #{no_destination_rule_en}
 
       Publisher information
-      - Use publisher information only in the section the plan assigns it to, in one short factual paragraph, with the service name as the subject (for example "On #{service_label(column)}, ..."). Do not mention the service anywhere else.
-      - Do not repeat the service's price, plan names or sign-up details. Do not write calls to action; the site shows its own.
+      - Use publisher information only in the section the plan assigns it to, with the service name as the subject (for example "On #{service_label(column)}, ..."). State what it does, what it costs and when it does not fit, once, as facts. Do not mention the service anywhere else.
+      - No marketing language and no calls to contact or sign up; the site shows its own.
       - Do not exaggerate or change publisher information, and do not invent results or claims about the publisher.
 
       FAQ and summary

@@ -1,6 +1,6 @@
 # 手元で、本番と同じ SeoArticleFlow を最後まで動かす（データベースと本番のサイトには触れない）。
 # AIの返事は保存し、途中で止まっても同じ命令で続きから進む。済んだ分の費用は二度かからない。
-#   RUN=名前 TITLE=... KEYWORD=... PAGES_DIR=... ruby run_flow.rb
+#   RUN=名前 TITLE=... KEYWORD=... PAGES_DIR=... ruby run_flow.rb （英語の記事は LANG_EN=1 を付ける）
 # 手元からは検索上位の記事を直接開けないため、最後まで読んで書き起こした内容を PAGES_DIR の p1.txt〜p3.txt と own.txt（自社サービス）で渡す。
 # 本番では Drafity が本文そのものを取って渡す。urls.txt は「URL 文字数」を1行ずつ。
 require "logger"; require "active_support"; require "active_support/all"; require "net/http"; require "nokogiri"; require "digest"; require "fileutils"
@@ -12,8 +12,8 @@ module Rails; def self.logger; @l ||= Logger.new($stderr, formatter: ->(_s, _t, 
 def require_dependency(*); end
 class ApplicationRecord; end
 module GptGenerationLocale
-  def self.english?; false; end
-  def self.toc_heading; "目次"; end
+  def self.english?; ENV["LANG_EN"].present?; end
+  def self.toc_heading; english? ? "Contents" : "目次"; end
   def self.prepare_user_prompt(t); t; end
   def self.failed_output?(t); t.to_s.strip.empty?; end
   def self.sampling_parameters_supported?(m); !m.to_s.match?(/\A(o1|o3|o4|gpt-5|gpt-6)/); end
@@ -21,7 +21,9 @@ end
 module GenerationQuota; class ExceededError < StandardError; end; def self.exhausted?; false; end; def self.daily_limit_response?(*); false; end; end
 module ColumnBodyGenerator; class EmptyOutputError < StandardError; end; end
 class GenerateColumnBodyJob; class StopRequested < StandardError; end; def self.cancelled?(_); false; end; end
-module GenreRegistry; def self.service_genre_record_for(*, **); nil; end; end
+# 本番のジャンルに登録した「自社だけが持つ情報」は TEST_INSIGHTS_FILE（1行1項目）で渡す
+GenreRecordStub = Struct.new(:original_insights) { def has_attribute?(n); n.to_sym == :original_insights; end }
+module GenreRegistry; def self.service_genre_record_for(*, **); f = ENV["TEST_INSIGHTS_FILE"]; f.present? ? GenreRecordStub.new(File.read(f)) : nil; end; end
 module BulkRewriteLog; def self.keep_previous_body(*); end; end
 class ArticleRun
   attr_reader :progress, :attempts
@@ -47,11 +49,11 @@ $LOADED_FEATURES << "openai.rb"
 module Kernel; alias_method :plain_require, :require; def require(n); n == "openai" ? true : plain_require(n); end; end
 module OpenAI; class Client; def initialize(*); end; end; end
 load "#{REPO}/app/services/gpt_article_generator.rb"
-%w[article_run_report seo_article_competition seo_article_flow seo_article_pipeline_en_prompts seo_article_pipeline].each { |f| load "#{REPO}/app/services/#{f}.rb" }
+%w[article_run_report seo_article_competition seo_article_flow seo_article_flow_en seo_article_pipeline_en_prompts seo_article_pipeline].each { |f| load "#{REPO}/app/services/#{f}.rb" }
 MATERIAL_DIR = ENV.fetch("PAGES_DIR")
 $n = Hash.new(0); $lock = Mutex.new
 class << SeoArticlePipeline
-  def resolve_genre(*); { code: "app", sub_key: nil, sub_data: nil, category: ENV.fetch("GENRE_LABEL"), genre_data: { keywords: ENV.fetch("GENRE_KEYWORDS").split(",") } }; end
+  def resolve_genre(*); { code: "app", sub_key: nil, sub_data: nil, category: ENV.fetch("GENRE_LABEL"), genre_data: { keywords: ENV.fetch("GENRE_KEYWORDS").split(","), source_policy: ENV["GENRE_SOURCE_POLICY"] } }; end
   def related_articles(*); ENV["RELATED"].to_s.split("|").map { |t| { title: t, raw_keyword: nil } }; end
   def top_articles(*)
     File.readlines("#{MATERIAL_DIR}/urls.txt").map(&:split).each_with_index.map { |(url, chars), i| { "rank" => i + 1, "url" => url, "title" => url, "chars" => chars.to_i, "text" => File.read("#{MATERIAL_DIR}/p#{i + 1}.txt") } }
