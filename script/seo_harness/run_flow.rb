@@ -1,7 +1,8 @@
 # 手元で、本番と同じ SeoArticleFlow を最後まで動かす（データベースと本番のサイトには触れない）。
 # AIの返事は保存し、途中で止まっても同じ命令で続きから進む。済んだ分の費用は二度かからない。
-#   RUN=名前 TITLE=... KEYWORD=... URLS="https://... https://... https://..." ruby run_flow.rb
-# 手元からは検索上位の記事を直接開けないため、URLを渡し、疑問の表を作るAIに全文を開いて読ませる（本番では Drafity が本文を取って渡す）。
+#   RUN=名前 TITLE=... KEYWORD=... PAGES_DIR=... ruby run_flow.rb
+# 手元からは検索上位の記事を直接開けないため、最後まで読んで書き起こした内容を PAGES_DIR の p1.txt〜p3.txt と own.txt（自社サービス）で渡す。
+# 本番では Drafity が本文そのものを取って渡す。urls.txt は「URL 文字数」を1行ずつ。
 require "logger"; require "active_support"; require "active_support/all"; require "net/http"; require "nokogiri"; require "digest"; require "fileutils"
 Time.zone = "Tokyo"
 REPO = File.expand_path("~/mnt/drafity")
@@ -47,17 +48,16 @@ module Kernel; alias_method :plain_require, :require; def require(n); n == "open
 module OpenAI; class Client; def initialize(*); end; end; end
 load "#{REPO}/app/services/gpt_article_generator.rb"
 %w[article_run_report seo_article_competition seo_article_flow seo_article_pipeline_en_prompts seo_article_pipeline].each { |f| load "#{REPO}/app/services/#{f}.rb" }
-URLS = ENV.fetch("URLS").split
+MATERIAL_DIR = ENV.fetch("PAGES_DIR")
 $n = Hash.new(0); $lock = Mutex.new
 class << SeoArticlePipeline
   def resolve_genre(*); { code: "app", sub_key: nil, sub_data: nil, category: ENV.fetch("GENRE_LABEL"), genre_data: { keywords: ENV.fetch("GENRE_KEYWORDS").split(",") } }; end
   def related_articles(*); ENV["RELATED"].to_s.split("|").map { |t| { title: t, raw_keyword: nil } }; end
-  def top_articles(*); URLS.each_with_index.map { |u, i| { "rank" => i + 1, "url" => u, "title" => u, "chars" => 0, "text" => "#{u} を開き、最初から最後まで全部読んでください。" } }; end
-  def fetch_source_body(*); nil; end
-  def flow_json(prompt, max:, effort:)
-    res = post_json(SeoArticlePipeline::RESPONSES_URL, { model: eval_model, input: prompt, tools: [{ type: "web_search" }], max_tool_calls: 6, reasoning: { effort: effort } }, read_timeout: 300)
-    res && parse_json_object(extract_responses_output(res).first)
+  def top_articles(*)
+    File.readlines("#{MATERIAL_DIR}/urls.txt").map(&:split).each_with_index.map { |(url, chars), i| { "rank" => i + 1, "url" => url, "title" => url, "chars" => chars.to_i, "text" => File.read("#{MATERIAL_DIR}/p#{i + 1}.txt") } }
   end
+  def own_service_pages(*); [{ title: "Okurite・Ri-Plus", text: File.read("#{MATERIAL_DIR}/own.txt") }]; end
+  def fetch_source_body(*); nil; end
   alias_method :live_post_json, :post_json
   def post_json(url, payload, read_timeout:, headers: nil)
     key = Digest::SHA256.hexdigest(url + JSON.generate(payload))[0, 20]
@@ -66,7 +66,7 @@ class << SeoArticlePipeline
     if File.exist?(f)
       r = JSON.parse(File.read(f)); ArticleRunReport.current&.add_usage(payload[:model], r); return r
     end
-    abort "費用の上限に達したため止めました" if ArticleRunReport.current.cost_usd.to_f > 0.55
+    abort "費用の上限に達したため止めました" if ArticleRunReport.current.cost_usd.to_f > 0.5
     t = Time.now; r = live_post_json(url, payload, read_timeout: read_timeout, headers: headers)
     File.write(f, JSON.generate(r)) if r
     warn "AI #{payload[:model]} #{(Time.now - t).round}秒 合計#{ArticleRunReport.current.cost_usd}ドル #{r ? "" : "失敗: #{last_error}"}"

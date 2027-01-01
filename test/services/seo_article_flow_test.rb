@@ -23,7 +23,7 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
   end
 
   def page(url)
-    { url: url, title: "記事 #{url}", chars: 5_000, text: "本文", headings: ["H2 見出し"] }
+    { url: url, title: "記事 #{url}", chars: 5_000, text: url.include?("okurite.pro") ? "月額49,800円" : "本文", headings: ["H2 見出し"] }
   end
 
   def draft(answers: ANSWERS.keys, extra: EXTRAS, bad: "")
@@ -32,7 +32,7 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
   end
 
   # 番号の違いだけで実際に動く通信役。fail に書いた段階の通信だけを失敗させる
-  def ai(calls, first_draft:, fixed: nil, fail: {}, problems: [])
+  def ai(calls, first_draft:, fixed: nil, fail: {}, problems: [], verdicts: {})
     lambda do |_url, payload, **_|
       text = payload[:input] || payload[:messages].last[:content]
       stage =
@@ -42,6 +42,8 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
         elsif text.include?("次の章だけを書き直して") then :fix
         elsif text.include?("設計書どおりに記事本文を") then :draft
         elsif text.include?("確認1：作り話") then :claims
+        elsif text.include?("自社サービスのページです") then :own
+        elsif text.include?("次の記事を最後まで読み、判定して") then :compare
         elsif text.include?("編集長として点検し") then :check
         else :other end
       calls[stage] += 1
@@ -67,10 +69,11 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
       when :draft then chat.call(first_draft)
       when :fix then chat.call("chapters" => fixed || [])
       when :claims then chat.call("unsupported" => [])
-      when :check
-        body = text[/【記事本文（全文）】\n(.*?)\n【出力/m, 1].to_s
+      when :own then chat.call("facts" => ["Okuriteのスタンダードプランは月額49,800円", "Okuriteは月99,999件まで"])
+      when :check, :compare
+        body = text[/【記事(?:本文（全文）)?】\n(.*?)\n【(?:出力|上位記事との比較)/m, 1].to_s
         chat.call("problems" => problems, "feedback" => "総評",
-                  "answers" => ANSWERS.map { |id, a| body.include?(a) ? { "id" => id, "verdict" => "win", "quote" => a } : { "id" => id, "verdict" => "lose", "missing" => "#{id}の手順" } },
+                  "answers" => ANSWERS.map { |id, a| body.include?(a) ? { "id" => id, "verdict" => verdicts.fetch(id, "win"), "quote" => a } : { "id" => id, "verdict" => "lose", "missing" => "#{id}の手順" } },
                   "extras" => EXTRAS.select { |e| body.include?(e) }.map { |e| { "point" => e, "quote" => e } })
       else chat.call("{}")
       end
@@ -104,7 +107,7 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     assert_equal "saved", run.kind
     assert_includes column.body, ANSWERS["Q4"]
     assert_nil column.published_at
-    assert_equal({ questions: 1, facts: 1, plan: 1, draft: 1, check: 2 }, calls.to_h)
+    assert_equal({ questions: 1, own: 1, facts: 1, plan: 1, draft: 1, compare: 1, check: 2, claims: 1 }, calls.to_h)
     assert_equal 3, run.info[:pages].size
     assert_operator run.info[:cost_usd], :>, 0
   end
@@ -114,7 +117,7 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     column, error, calls, run = run_article(first_draft: draft(answers: %w[Q1 Q2 Q3]), fixed: fixed)
     assert_nil error
     assert_equal "review", run.kind
-    assert_equal 1, calls[:fix]
+    assert_equal 2, calls[:fix], "点検の前と後に1回ずつ"
     assert_includes column.body, ANSWERS["Q1"]
     assert_equal true, column.evaluation_metrics.deep_stringify_keys["needs_check"]
     assert_match(/疑問4/, run.info[:problems].join)
@@ -130,6 +133,61 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     assert_equal 1, column.body.scan(ANSWERS["Q3"]).size
   end
 
+  test "負けが無くても、半分以上で上位記事に勝たなければ合格にせず、同じ水準の章も直す" do
+    verdicts = { "Q1" => "even", "Q2" => "even", "Q3" => "even" }
+    _column, error, calls, run = run_article(verdicts: verdicts)
+    assert_nil error
+    assert_equal "review", run.kind
+    assert_operator calls[:fix], :>=, 1
+    assert_match(/上位記事に勝っている疑問が1つ（2つ以上必要）/, run.info[:problems].join)
+  end
+
+  test "公開中の記事より内容が大きく減る差し替えは合格にしない" do
+    column, error, _calls, run = run_article(body: "今の記事の文章です。" * 400, strict: true)
+    assert_kind_of P::QualityGateError, error
+    assert_equal "draft", run.kind
+    assert_match(/内容が大きく減っている/, run.info[:problems].join)
+    assert_includes column.body, "今の記事の文章です。"
+  end
+
+  test "自社の情報はサービスページから取り、ページに無い数字は使わない" do
+    _column, _e, _calls, run = run_article
+    assert_equal ["Okuriteのスタンダードプランは月額49,800円"], run.progress["own"]["list"]
+  end
+
+  test "同業他社の会社名とリンクは参考資料に出さず、官公庁の資料は出す" do
+    facts = P.flow_research(Column.new(title: "費用"), [], { "list" => [
+      { "id" => "F1", "fact" => "A社は月20万円", "source_title" => "A社 料金", "source_url" => "https://a.example/price", "kind" => "vendor" },
+      { "id" => "F2", "fact" => "届出が要る", "source_title" => "厚生労働省", "source_url" => "https://www.mhlw.go.jp/x", "kind" => "law" }] }, "")[:facts]
+    body = P.apply_citations("月20万円の会社があります。[F1]\n\n届出をします。[F2]", facts, :ja)
+    refute_includes body, "a.example"
+    assert_match(/公式サイトで確認した内容/, body)
+    assert_includes body, "1. [厚生労働省](https://www.mhlw.go.jp/x)"
+    assert_includes P.citation_sources(body, facts), "A社は月20万円"
+  end
+
+  test "書き直しの番号が間違っていても、別の章に上書きしない" do
+    fixed = [{ "index" => 1, "text" => "## 章2\n\n#{ANSWERS["Q3"]}\n\n#{ANSWERS["Q4"]}" }]
+    column, error, _calls, run = run_article(first_draft: draft(answers: %w[Q1 Q2 Q3]), fixed: fixed)
+    assert_nil error
+    assert_equal "saved", run.kind
+    assert_equal 1, column.body.scan("## 章1").size
+    assert_equal 1, column.body.scan("## 章2").size
+    assert_includes column.body, ANSWERS["Q1"]
+  end
+
+  test "続きが抜けた文を見つける" do
+    assert_equal 1, P.unfinished_parts("## a\n\n1. 期間を決めます。\n2. 次の式で総費用を計算します。\n3. 件数で割ります。").size
+    assert_empty P.unfinished_parts("## a\n\n1. 期間を決めます。\n2. 次の式で総費用を計算します。\n   **総費用＝初期費用＋月額**\n3. 件数で割ります。")
+    assert_equal 1, P.unfinished_parts("確かめる項目は次の項目です。\n\n## b\n\n本文").size
+  end
+
+  test "関連記事の短い枠ではなく、本文を読む" do
+    html = "<html><title>t</title><body><article>短い枠</article><main><h2>見出し1</h2><p>#{"本文です。" * 600}</p><h2>見出し2</h2></main><article>もう1つの枠</article></body></html>"
+    page = P.parse_page_outline(html, "https://x.example/a")
+    assert_operator page[:chars], :>, 2_900
+  end
+
   test "公開中の本文がある記事の不合格は、今の本文を変えずに差し替え案として保存する" do
     column, error, _calls, run = run_article(body: "元の本文です。", strict: true, first_draft: draft(answers: %w[Q1 Q2]))
     assert_kind_of P::QualityGateError, error
@@ -139,7 +197,7 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
   end
 
   test "どの段階でAIが混雑しても、済んだ分を残して待ち、続きから再開して保存する" do
-    %i[questions facts plan draft check].each do |stage|
+    %i[questions own facts plan draft compare check].each do |stage|
       calls = Hash.new(0)
       failures = { stage => (%i[draft plan].include?(stage) ? 2 : (stage == :check ? 3 : 1)) }
       column, error, _, run = run_article(calls: calls, fail: failures)
@@ -152,7 +210,7 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
       assert_equal run.id, again.id
       assert_equal "saved", again.kind, stage
       assert_includes column.body, ANSWERS["Q4"]
-      %i[questions facts plan draft].take_while { |s| s != stage }.each { |s| assert_equal before[s], calls[s], "#{stage}で止まった後、#{s}の費用を二度かけない" }
+      %i[questions own facts plan draft compare].take_while { |s| s != stage }.each { |s| assert_equal before[s], calls[s], "#{stage}で止まった後、#{s}の費用を二度かけない" }
     end
   end
 
@@ -302,7 +360,7 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     with_stubs(post_json: ->(url, payload, **kw) { instance_exec(url, payload, **kw, &role) }) { ArticleResumer.resume(improve) }
     assert_equal "saved", improve.reload.kind
     assert_includes column.reload.body, ANSWERS["Q4"]
-    assert_equal({ fix: 1, check: 1 }, calls.to_h)
+    assert_equal({ fix: 1, check: 1, claims: 1 }, calls.to_h)
     assert ArticleRun.where(column_id: column.id, kind: "backup").exists?
   end
 

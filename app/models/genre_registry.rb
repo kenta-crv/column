@@ -268,6 +268,7 @@ module GenreRegistry
       ja: "営業代行",
       en: "Sales outsourcing",
       host: ["okurite.pro"],
+      service_paths: ["/okurite", "/sales"],
       service_name: "Okurite",
       columns_index_description: "Okuriteの営業代行・テレアポ・インサイドセールスに関する解説記事一覧。施策設計、KPI、導入事例のポイントをまとめています。",
       strong_points: "AIを活用した低価格かつ大量アプローチを叶えるトータル営業代行サービス",

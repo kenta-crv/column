@@ -385,7 +385,9 @@ class SeoArticlePipeline
       return "" if facts.blank?
 
       refs = body.to_s[/\n## (?:参考資料|References)\n(.*)\z/m, 1].to_s
-      refs.scan(/^(\d+)\. \[[^\]]*\]\(([^)\s]+)\)/).map do |num, url|
+      unnamed = facts.select { |f| f[:unnamed] }.map { |f| f[:fact].to_s }
+      listed = unnamed.any? ? "番号なし（各社の公式サイトで確認済み。本文では会社名を出さない決まり）: #{unnamed.join(" ／ ")}\n" : ""
+      listed + refs.scan(/^(\d+)\. \[[^\]]*\]\(([^)\s]+)\)/).map do |num, url|
         texts = facts.select { |f| citation_key(f[:source_url]) == citation_key(url) }.map { |f| f[:fact].to_s }
         next if texts.empty?
 
@@ -1240,7 +1242,8 @@ class SeoArticlePipeline
         - 今日は#{today}。この日より前に済んだことを、これからの予定（「〜されます」「〜の予定です」）のように書かない
         - 使える事実のうち「※必ず使う」が付いたものは、数値と時期を変えずに必ず本文に入れる（この印と、指示の文そのものは本文に書かない）
         - 使える事実を使った文の末尾には [F1] のようにIDを付ける。同じ段落で同じIDは1回だけ付ける。IDの無い数値は書かない。数値が無い部分は「〜によって変わる」と条件で説明する
-        - 官公庁・公式ドキュメント以外（企業ブログ・調査会社など）の数値は、一般的な事実として断定せず「〇〇（発行元）の解説では〜」のように発行元を示して書く
+        - 「※会社名は書かない」が付いた事実は、会社名・サービス名を出さず「月額〇円（〇時間）の会社」「ある会社では」のように条件と金額を書く。複数あれば並べて幅を示す。IDは付ける
+        - 上の印が無いもので、官公庁・公式ドキュメント以外（企業ブログ・調査会社など）の数値は、一般的な事実として断定せず「〇〇（発行元）の解説では〜」のように発行元を示して書く
         - 事実の対象が記事テーマより広い場合（例: SEO全般の相場）は、文中でその対象を明記し、テーマそのものの数値のように書かない
         - 検索意図が費用・相場・期間・件数など数値を求めている場合は、使える事実の数値を省かず、結論と該当の見出しに必ず入れる
         - H3を置いた場合、各H3の本文は3文以上にし、1〜2文だけの薄いH3を作らない
@@ -1266,7 +1269,7 @@ class SeoArticlePipeline
         - 「〜が重要です」「〜が求められます」「〜につながります」のような抽象的な結びは記事全体で3回まで。代わりに具体的な行動・条件・例を書く
         - 関連記事の記事名やキーワードを文に押し込まない。「〇〇の△△」のように語句をつないだ不自然な表現を作らない
         - 検索語句・キーワードを並べた文字列（例のような形も含む）は、「悪い例」「NG例」としても本文に書かない。キーワードの詰め込みについて説明するときは、文字列を示さずに文章で説明する
-        - 会社名・サービス名・問い合わせ先・料金プランなどの宣伝を書かない（宣伝は別の枠で表示される）
+        - 宣伝の言葉と、問い合わせ・申し込みへの誘導を書かない（宣伝は別の枠で表示される）。自社だけが持つ情報は、割り当てられた章で、できること・料金・合わない場合を事実として書く
         - 「〜が重要です」「〜しましょう」を連発しない。「いかがでしたか」「この記事では」「本記事では」「今回は」は使わない
 #{lang == :en ? "        - タイトルに読者が輸入する先の国・地域の名前が無い記事（「from Japan」の日本は輸入先ではない）では、特定の輸入国（米国など）の制度・税・手数料・保証金の名前や数値を書かない（使える事実にあっても使わない）。国ごとに違う点は「輸入国の当局・通関業者に確認する」と書く\n" : ""}        - 構成の後に「## #{lang == :en ? "Frequently Asked Questions" : "よくある質問"}」（各質問は「### 質問文」、回答は2〜3文）を書く。質問は本文で扱っていない疑問だけにし、2〜3問にする。本文の内容を言い換えただけの質問は書かない
         - 最後に「## #{lang == :en ? "Summary" : "まとめ"}」を#{lang == :en ? "80 words" : "200字"}以内で書く。要点を3つまでの箇条書きにしてよい
@@ -1697,12 +1700,14 @@ class SeoArticlePipeline
     def apply_citations(text, facts, lang)
       by_id = facts.index_by { |f| f[:id] }
       order = []
+      unnamed = false
 
       replaced = text.gsub(/\s*[\[［](F\d+(?:\s*[,、]\s*F\d+)*)[\]］]/) do
         ids = Regexp.last_match(1).split(/\s*[,、]\s*/)
         numbers = ids.filter_map do |id|
           fact = by_id[id]
           next unless fact
+          next (unnamed = true) && nil if fact[:unnamed]
 
           key = citation_key(fact[:source_url])
           order << key unless order.include?(key)
@@ -1712,6 +1717,7 @@ class SeoArticlePipeline
       end
       replaced = replaced.gsub(/(［\d+］)\1+/, "\\1").gsub(/( \[\d+\])\1+/, "\\1")
 
+      replaced = "#{replaced.rstrip}\n\n※各社の料金と条件は、#{Time.current.strftime("%Y年%-m月")}に各社の公式サイトで確認した内容です。" if unnamed
       return replaced if order.empty?
 
       heading = lang == :en ? "References" : "参考資料"
@@ -1998,7 +2004,7 @@ class SeoArticlePipeline
     def parse_page_outline(html, url)
       doc = Nokogiri::HTML(html)
       doc.css("script, style, noscript, nav, header, footer, aside, form").remove
-      main = doc.at_css("article") || doc.at_css("main") || doc.at_css("body")
+      main = main_content(doc)
       return nil unless main
 
       headings = main.css("h2, h3").filter_map do |h|
@@ -2017,6 +2023,12 @@ class SeoArticlePipeline
         text: page_text(main),
         headings: headings
       }
+    end
+
+    # 関連記事のカードなども <article> で書かれているため、一番長いものを本文とみなす。短ければ main、body の順に広げる
+    def main_content(doc)
+      length = ->(node) { node.text.gsub(/\s+/, "").length }
+      [doc.css("article").max_by(&length), doc.css("main").max_by(&length)].compact.find { |n| length.call(n) >= SeoArticleFlow::MIN_ARTICLE_CHARS } || doc.at_css("body")
     end
 
     # 本文を、見出し・表の行・箇条書きの区切りが分かる形の文章にする
@@ -2056,7 +2068,7 @@ class SeoArticlePipeline
     def facts_block(facts)
       return "（なし。数値・統計・制度名は書かない）" if facts.blank?
 
-      facts.map { |f| "#{f[:id]}: #{f[:fact]}（出典: #{f[:source_title]}#{"、#{f[:source_date]}公開・更新" if f[:source_date].present?}）#{"※必ず使う" if f[:required]}" }.join("\n")
+      facts.map { |f| "#{f[:id]}: #{f[:fact]}（出典: #{f[:source_title]}#{"、#{f[:source_date]}公開・更新" if f[:source_date].present?}）#{"※必ず使う" if f[:required]}#{"※会社名は書かない" if f[:unnamed]}" }.join("\n")
     end
 
     def bullet(items)

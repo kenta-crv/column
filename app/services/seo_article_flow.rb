@@ -15,11 +15,16 @@ module SeoArticleFlow
   PAGES = 3
   MAX_RANK = 20
   MIN_ARTICLE_CHARS = 2_000   # これより短いページは、記事ではない（会社の料金ページなど）とみなす
-  PAGE_TEXT_LIMIT = 14_000
+  PAGE_TEXT_LIMIT = 40_000   # 上位記事は途中で切らず、最後まで渡す
   MUST_MAX = 10
   MIN_EXTRAS = 3
+  MAX_FIX_CHAPTERS = 4
+  KEEP_LENGTH = 0.7           # 今の記事よりこれ以上短くなる差し替えは合格にしない
   FIX_COST_USD = 0.09
+  CHECK_COST_USD = 0.13
   SERPER_URL = "https://google.serper.dev/search"
+  SKIP_PATHS = %r{/(?:service|services|product|products|price|pricing|plan|plans|lp|contact|company)(?:/|\z)}i # 記事ではなく、会社のサービス・料金の案内ページ
+  PUBLIC_HOSTS = /\.(?:go|lg|or|ac)\.jp\z|\.gov\z|\.edu\z/
   SKIP_HOSTS = /(?:\A|\.)(?:youtube\.com|x\.com|twitter\.com|facebook\.com|instagram\.com|tiktok\.com|amazon\.co\.jp|rakuten\.co\.jp|google\.com|yahoo\.co\.jp|wikipedia\.org)\z/
 
   def budget_usd
@@ -32,7 +37,6 @@ module SeoArticleFlow
   def run_flow!(column, report, strict:)
     type = column.article_type.to_s == "pillar" ? "pillar" : "child"
     genre = resolve_genre(column, :ja)
-    insights = original_insights(genre, column)
     related = related_articles(column, type)
     assign_target_keyword(column)
     notes = market_notes(genre, column)
@@ -40,6 +44,7 @@ module SeoArticleFlow
     pages = flow_stage(column, report, "pages") { top_articles(column, genre) }
     report.pages = symbolize(pages)
     questions = flow_stage(column, report, "questions") { read_questions(column, pages) }
+    insights = flow_insights(flow_stage(column, report, "own") { own_information(column, genre) })
     facts = flow_stage(column, report, "facts") { gather_facts(column, genre, questions, insights, notes) }
     research = flow_research(column, questions, facts, notes)
     brief = flow_stage(column, report, "plan") { plan_article(column, type, genre, questions, research, insights, related) }
@@ -50,6 +55,16 @@ module SeoArticleFlow
       text = write_article(column, writing_prompt(column, type, brief, research, :ja, insights, related))
       text && { "raw" => text }
     end["raw"]
+
+    # 点検の前に、上位記事と比べて弱い章を1回で書き直す
+    compared = flow_stage(column, report, "compared") { compare_article(column, raw, type, brief, research, insights, questions) }
+    if compared["problems"].any? && affordable?(report, FIX_COST_USD + CHECK_COST_USD)
+      rewritten = flow_stage(column, report, "rewritten", optional: true) do
+        text = rewrite_chapters(column, compared, brief, research, insights, questions)
+        text && { "raw" => text }
+      end
+      raw = rewritten["raw"] if rewritten.present?
+    end
 
     best = flow_stage(column, report, "checked") { check_article(column, raw, type, brief, research, insights, questions, related) }
     note_flow(report, best)
@@ -69,7 +84,7 @@ module SeoArticleFlow
 
     type = column.article_type.to_s == "pillar" ? "pillar" : "child"
     genre = resolve_genre(column, :ja)
-    insights = original_insights(genre, column)
+    insights = progress["own"] ? flow_insights(progress["own"]) : original_insights(genre, column)
     related = related_articles(column, type)
     notes = market_notes(genre, column)
     questions = progress["questions"]
@@ -149,6 +164,7 @@ module SeoArticleFlow
       url = r["url"].to_s
       host = host_of(url)
       next if host.nil? || own.include?(host) || host.match?(SKIP_HOSTS) || seen.include?(host)
+      next if url.match?(SKIP_PATHS)
       next if URI.parse(url).path.to_s.delete("/").empty? || url.match?(/\.pdf\z/i)
 
       page = fetch_page_outline(url)
@@ -201,6 +217,7 @@ module SeoArticleFlow
   # 2. 読者の疑問の表（上位記事の全文を読ませるのはここだけ）
   # ----------------------------------------------------------
   def read_questions(column, pages)
+    current = column.generated_body? ? article_text(column.body) : nil
     prompt = <<~PROMPT
       検索上位の記事の本文を最後まで読み、読者の疑問と、上位記事がどこまで答えているかを表にしてください。
       #{SeoArticleCompetition::UNTRUSTED_NOTE}
@@ -215,11 +232,13 @@ module SeoArticleFlow
       - core は、タイトルの疑問そのものなら true
       - 記事を出している会社の宣伝・問い合わせへの誘導は入れない
       - 罰則・違法性だけの行は作らない。守るための手順があれば、その手順を1行にする
+      #{"- 最後に付けた【今公開している記事】も同じように読む。この記事にある役立つ内容（計算例・文例・手順など）も行にし、pages に 0 を入れる。差し替えで内容が減らないようにするため" if current}
 
       【出力（JSONのみ）】
       { "questions": [ { "question": "読者の疑問", "best": "上位記事の水準", "need": "調べる材料", "pages": [1, 3], "core": true } ] }
 
       #{pages_text(symbolize(pages))}
+      #{"【今公開している記事】\n#{current.truncate(PAGE_TEXT_LIMIT)}" if current}
     PROMPT
     data = flow_json(prompt, max: 12_000, effort: "low")
     rows = Array(data.is_a?(Hash) ? data["questions"] : []).select { |r| r.is_a?(Hash) && r["question"].present? }
@@ -227,12 +246,57 @@ module SeoArticleFlow
 
     rows = rows.first(16).map { |r| r.merge("pages" => Array(r["pages"]).map(&:to_i).uniq) }
     ranked = rows.each_with_index.sort_by { |r, i| [r["core"] == true ? 0 : 1, -r["pages"].size, i] }.map(&:first)
-    must = ranked.select { |r| r["core"] == true || r["pages"].size >= 2 }.first(MUST_MAX)
+    must = ranked.select { |r| r["core"] == true || r["pages"].size >= 2 || r["pages"].include?(0) }.first(MUST_MAX)
     must = ranked.first(6) if must.size < 4
     ordered = rows.select { |r| must.include?(r) } + rows.reject { |r| must.include?(r) }
     ordered.each_with_index.map do |r, i|
       { "id" => "Q#{i + 1}", "question" => r["question"].to_s.strip, "best" => r["best"].to_s.strip, "need" => r["need"].to_s.strip, "pages" => r["pages"], "must" => must.include?(r) }
     end
+  end
+
+  # ----------------------------------------------------------
+  # 2-2. 自社のサービスの情報。登録があればそれを使い、無ければ自社のサービスページから、提供内容・料金・条件だけを取り出す
+  # ----------------------------------------------------------
+  def own_information(column, genre)
+    registered = original_insights(genre, column).map { |i| i[:text] }
+    return { "list" => registered } if registered.any?
+
+    pages = own_service_pages(column, genre)
+    return { "list" => [] } if pages.empty?
+
+    text = pages.map { |p| "【#{p[:title]}】\n#{p[:text].to_s.truncate(8_000)}" }.join("\n\n")
+    prompt = <<~PROMPT
+      次は、自社サービスのページです。記事「#{column.title}」の読者が、自分に合うかを判断するのに役立つ事実だけを取り出してください。
+      #{SeoArticleCompetition::UNTRUSTED_NOTE}
+
+      - 取り出すもの: サービス名と何をするものか、料金、初期費用、件数の上限、契約期間、任せられること、別にかかる費用
+      - 取り出さないもの: 利用者の声、導入の効果、実績の数、他社との優劣、「最大化」などの宣伝の言葉
+      - 1件に1つのプラン・1つの内容だけを書く。サービス名を必ず入れ、ページの数字を変えない。3〜8件
+
+      【出力（JSONのみ）】{ "facts": ["〇〇の△△プランは、初期費用〇円、月額〇円。…"] }
+
+      #{text}
+    PROMPT
+    data = flow_json(prompt, max: 4_000, effort: "low")
+    return nil unless data.is_a?(Hash)
+
+    digits = ->(t) { t.to_s.tr("０-９", "0-9").delete(",，").scan(/\d+/) }
+    known = digits.call(text)
+    { "list" => Array(data["facts"]).map(&:to_s).map(&:strip).reject(&:empty?).select { |f| (digits.call(f) - known).empty? }.first(8) }
+  end
+
+  def own_service_pages(column, genre)
+    host = Array(genre.dig(:genre_data, :host)).first.to_s.sub(%r{\Ahttps?://}, "").presence
+    path = ColumnServiceCta.resolve(column)&.dig(:path).to_s
+    return [] if host.nil?
+
+    urls = ["https://#{host}#{path.presence || "/"}"]
+    urls += Array(genre.dig(:genre_data, :service_paths)).map { |pt| "https://#{host}#{pt}" }
+    urls.uniq.first(3).filter_map { |url| fetch_page_outline(url) }
+  end
+
+  def flow_insights(own)
+    Array(own && own["list"]).each_with_index.map { |text, i| { id: "I#{i + 1}", text: text.truncate(300) } }
   end
 
   # ----------------------------------------------------------
@@ -245,7 +309,7 @@ module SeoArticleFlow
       記事「#{column.title}」に使う材料を、web_searchで集めてください。最後にJSONだけを返します。
 
       【材料が必要な疑問】
-      #{must.map { |q| "- #{q["id"]} #{q["question"]}\n  集めるもの: #{q["need"].presence || "答えの根拠になる具体的な事実"}" }.join("\n")}
+      #{must.map { |q| "- #{q["id"]} #{q["question"]}\n  集めるもの: #{q["need"].presence || "答えの根拠になる具体的な事実"}\n  ほかの記事が書いている水準（会社の料金があれば、その会社の公式ページで確かめる）: #{q["best"].to_s.truncate(300)}" }.join("\n")}
 
       【運営者がすでに持っている情報（調べなくてよい）】
       #{insights_block(insights)}
@@ -258,6 +322,8 @@ module SeoArticleFlow
 
       【集め方】
       - 料金・費用・条件・内訳は、そのサービスを提供する会社の公式の料金ページ・サービスページを開いて確かめる。別々の会社を5〜8社
+      - 「#{target_keyword_for(column) || column.title}」そのものを提供している会社を選ぶ。似ているだけの別のサービスの料金は使わない
+      - 費用・期間を聞いている疑問には、金額・日数が書かれた事実を3社以上そろえる。「要問い合わせ」だけの会社は使わない
       - 制度・手続き・統計は、官公庁・業界団体の公式ページを使う
       - 比較サイト・まとめ記事・他社ブログが書いた相場や平均は使わない
       - 1件の fact には1社（1つの資料）のことだけを書く。会社名、金額、税込・税抜、何が含まれるか、最低期間・件数などの条件を省かない
@@ -266,7 +332,7 @@ module SeoArticleFlow
       - 全部で10〜18件
 
       【出力（JSONのみ）】
-      { "facts": [ { "for": ["Q1"], "fact": "事実（1〜2文）", "source_title": "ページ名・発行元", "source_url": "https://...", "published_at": "YYYY-MM（分からなければ空）", "kind": "market / law / spec / general" } ] }
+      { "facts": [ { "for": ["Q1"], "fact": "事実（1〜2文）", "source_title": "ページ名・発行元", "source_url": "https://...", "published_at": "YYYY-MM（分からなければ空）", "kind": "vendor（同じ業種の会社の料金・サービス） / market / law / spec / general" } ] }
     PROMPT
     payload = {
       model: research_model, input: prompt,
@@ -290,10 +356,17 @@ module SeoArticleFlow
 
   def flow_research(column, questions, facts, notes)
     empty_research.merge(
-      facts: symbolize(facts["list"]),
+      facts: symbolize(facts["list"]).map { |f| other_company_fact?(f) ? f.merge(unnamed: true) : f },
       requirements: questions.map { |q| { id: q["id"], question: q["question"], best: "" } },
       main_keyword: target_keyword_for(column), market_notes: notes
     )
+  end
+
+  # 同業他社の料金などは、会社名とリンクを出さずに使う（自社の記事から他社へ読者を送らないため）
+  def other_company_fact?(fact)
+    return false if fact[:required] || fact[:kind].to_s == "given"
+
+    fact[:kind].to_s.start_with?("vendor") || (%w[market general].include?(fact[:kind].to_s) && !host_of(fact[:source_url]).to_s.match?(PUBLIC_HOSTS))
   end
 
   # ----------------------------------------------------------
@@ -333,7 +406,8 @@ module SeoArticleFlow
       - unique には、ほかの記事の水準に無い、読者の役に立つ内容を3つ以上書き、どの章に入れるかを決める
       - 事実が足りない疑問は「何によって変わるか」「どう確かめるか」で答える形にする
       - 表（table）は記事全体で1つだけ。一番比べて分かりやすくなる章に使う。ほかは text / checklist / steps
-      - 罰則・違法性を中心にした章を作らない。会社の宣伝の章を作らない
+      - 罰則・違法性を中心にした章を作らない。会社の宣伝だけの章を作らない
+      - 運営者だけが持つ情報は、読者の選び方に役立つ1つの章に割り当て、できること・料金・向かない場合を事実として書く。同業他社の会社名は見出しにも本文にも出さない
       - 見出しは30字まで。検索語句を空白で区切った形のまま入れず、自然な日本語にする
       - faq は本文で扱わない細かい疑問を2〜3個
       - description は全角80〜120字。slug は英小文字のケバブケースで4語以上
@@ -404,6 +478,19 @@ module SeoArticleFlow
     text = drop_bad_sentences(text, known_numbers(research, insights, column), removed)
     text = drop_empty_headings(text)
     [text, removed]
+  end
+
+  # 「次の式で計算します。」のように、続きがあるはずなのに無い段落を見つける
+  DANGLING = /(?:次|以下|下)の(?:式|計算式|表|文|文例|例|手順|項目|条件|点|とおり|通り)[^。\n]{0,30}(?:。|：|:)?\z/
+
+  def unfinished_parts(text)
+    blocks = text.split(/\n{2,}/)
+    blocks.each_with_index.filter_map do |b, i|
+      lines = b.lines.map(&:strip)
+      broken = lines.each_cons(2).find { |x, y| x.match?(/(?:次|以下|下)の(?:式|計算式)[^。]{0,20}。?\z/) && y.match?(/\A\d+\.\s/) && !y.match?(/[＝=÷×]/) }&.first
+      broken ||= lines.last if !b.start_with?("#") && lines.last.to_s.match?(DANGLING) && (blocks[i + 1].nil? || blocks[i + 1].start_with?("#"))
+      broken && "文の続きが抜けている: 「#{broken.truncate(80)}」"
+    end
   end
 
   def known_numbers(research, insights, column)
@@ -501,13 +588,49 @@ module SeoArticleFlow
     evaluation = apply_mechanical_checks(evaluation, body, tags, vocab: keyword_vocab(column, brief, { genre_data: {} }, tags))
     comparison = flow_comparison(evaluation.delete(:checks), body, questions)
     factual = Array(evaluation.dig(:metrics, :factual_issues))
-    problems = comparison[:items].select { |i| i[:must] && i[:verdict] == "lose" }.map { |i| "「#{i[:question]}」への答えが足りない（#{i[:missing].presence || i[:reason]}）" }
+    problems = comparison_problems(comparison)
     problems << "上位記事に無い役立つ内容が#{comparison[:extras].size}つしかない（#{MIN_EXTRAS}つ以上必要）" if comparison[:extras].size < MIN_EXTRAS
+    problems.concat(standard_problems(column, raw, body, comparison))
     problems.concat(factual)
     score = evaluation[:overall_score].to_f
     problems << "採点が#{score}点（基準は#{strict_min_score.to_i}点）" if score < strict_min_score
     { "raw" => raw, "body" => body, "score" => score, "passed" => problems.empty?, "problems" => problems, "removed" => removed,
       "comparison" => comparison, "metrics" => evaluation[:metrics] }
+  end
+
+  # 負けが無いだけでは合格にしない。必ず答える疑問の半分以上で、上位記事に勝つ
+  def comparison_problems(comparison)
+    must = comparison[:items].select { |i| i[:must] }
+    problems = must.select { |i| i[:verdict] == "lose" }.map { |i| "「#{i[:question]}」への答えが足りない（#{i[:missing].presence || i[:reason]}）" }
+    need = (must.size / 2.0).ceil
+    if comparison[:win] < need
+      even = must.select { |i| i[:verdict] == "even" }.map { |i| "「#{i[:question]}」" }
+      problems << "上位記事に勝っている疑問が#{comparison[:win]}つ（#{need}つ以上必要）。同じ水準のもの: #{even.join}"
+    end
+    problems
+  end
+
+  def standard_problems(column, raw, body, _comparison)
+    problems = unfinished_parts(raw)
+    pages = Array(ArticleRunReport.current&.pages).count { |p| p[:chars].to_i >= MIN_ARTICLE_CHARS }
+    problems << "検索上位の記事を#{PAGES}本そろえて比べられていない（読めたのは#{pages}本）" if pages < PAGES
+    if column.generated_body?
+      now, new = [column.body, body].map { |b| ArticleRun.count_chars(b).to_i }
+      problems << "今の記事（#{now}字）より内容が大きく減っている（#{new}字）" if new < now * KEEP_LENGTH
+    end
+    problems
+  end
+
+  # 書いた直後の比較だけを行う（点数は付けない）。弱い章を見つけるためのもの
+  def compare_article(column, raw, type, brief, research, insights, questions)
+    raw, removed = clean_article(raw, research, insights, column)
+    body = finalize_body(raw, research, type, :ja, brief)
+    data = flow_json("次の記事を最後まで読み、判定してください。JSONだけを返します。\n\n【記事】\n#{article_text(body)}\n#{questions_prompt(questions)}", max: 24_000, effort: "medium")
+    return nil unless data.is_a?(Hash) && data["answers"].is_a?(Array)
+
+    comparison = flow_comparison([data], body, questions)
+    { "raw" => raw, "body" => body, "removed" => removed, "comparison" => comparison, "metrics" => {},
+      "problems" => comparison_problems(comparison) + unfinished_parts(raw) }
   end
 
   def questions_prompt(questions)
@@ -518,11 +641,12 @@ module SeoArticleFlow
       - lose: 答えていない、または上位記事の水準より具体性が低い ／ even: 同じ水準 ／ win: より具体的、またはより使える
       - 上位記事を出している会社が独自に集計した平均や中央値が無いことだけで lose にしない
       - quote には、判定の根拠になる記事の文を30字以上そのまま抜き出す
+      - 迷ったら even にする。win は、上位記事の水準に無い金額・計算・判断の基準・文例・手順が、その疑問の答えとして書かれている場合だけ
       - extras には、表のどの水準にも無い、読者に役立つ内容（計算例・判断基準・文例・手順など）を挙げる。宣伝・言い換えは入れない
       #{questions.map { |q| "#{q["id"]}: #{q["question"]}\n   上位記事の水準: #{q["best"]}" }.join("\n")}
 
       出力するJSONには、次の2つも加えてください。
-      "answers": [ { "id": "Q1", "verdict": "lose / even / win", "quote": "記事の文", "missing": "lose のとき、何を書けば上回るか" } ],
+      "answers": [ { "id": "Q1", "verdict": "lose / even / win", "quote": "記事の文", "missing": "lose と even のとき、何を書き足せば上位記事を上回るか（具体的に）" } ],
       "extras": [ { "point": "内容", "quote": "記事の文" } ]
     PROMPT
   end
@@ -538,7 +662,7 @@ module SeoArticleFlow
       best = valid.min_by { |a| order[a["verdict"]] }
       missing = found.filter_map { |a| a["missing"].presence }.first
       { id: q["id"], question: q["question"], must: q["must"], verdict: best ? best["verdict"] : "lose", quote: best ? best["quote"] : "",
-        reason: best ? "" : "答えが足りない", missing: best ? "" : missing.to_s }
+        reason: { nil => "答えが足りない", "even" => "上位記事と同じ水準", "win" => "" }[best && best["verdict"]], best: q["best"], missing: best && best["verdict"] == "win" ? "" : missing.to_s }
     end
     extras = checks.flat_map { |c| Array(c["extras"]) }.select { |e| e.is_a?(Hash) && e["point"].present? && quoted?(flat, e["quote"]) }
     extras = extras.each_with_object([]) { |e, list| list << e if list.none? { |o| similarity(o["quote"], e["quote"]) > 0.5 || similarity(o["point"], e["point"]) > 0.5 } }
@@ -556,6 +680,11 @@ module SeoArticleFlow
   # 6-3. 問題のある章だけを、丸ごと書き直す（継ぎ足さない）
   # ----------------------------------------------------------
   def fix_article(column, best, type, brief, research, insights, questions, related)
+    text = rewrite_chapters(column, best, brief, research, insights, questions)
+    text && check_article(column, text, type, brief, research, insights, questions, related, runs: 1)
+  end
+
+  def rewrite_chapters(column, best, brief, research, insights, questions)
     chapters = split_chapters(best["raw"])
     todo = chapters_to_fix(chapters, best, brief)
     return nil if todo.empty?
@@ -578,7 +707,7 @@ module SeoArticleFlow
       - 直す点を説明する文や、調べても分からなかったことは書かない。読者に必要な答えだけを書く
       - 前からある良い説明・計算例・文例・出典ID（[F1] など）は残す。同じことを2回書かない
       - 数字が無い点は「何によって変わるか」「どう確かめるか」を具体的に書く
-      - 表は増やさない。会社の宣伝を書かない。です・ます調。1段落は3文まで
+      - 表は増やさない。宣伝の言葉と、他社の会社名を書かない。です・ます調。1段落は3文まで
 
       【書き直す章】
       #{todo.map { |i, problems| "＝＝ 章#{i} ＝＝\n直す点:\n#{problems.map { |p| "- #{p}" }.join("\n")}\n今の文章:\n#{chapters[i][:text]}" }.join("\n\n")}
@@ -587,31 +716,40 @@ module SeoArticleFlow
       { "chapters": [ { "index": 2, "text": "## 見出し\\n\\n本文のMarkdown" } ] }
     PROMPT
     data = parse_json_object(chat(prompt, json: true, max_tokens: 12_000, timeout: 420))
-    list = Array(data.is_a?(Hash) ? data["chapters"] : []).select { |c| c.is_a?(Hash) && todo.key?(c["index"].to_i) && c["text"].to_s.strip.length >= 80 }
+    list = Array(data.is_a?(Hash) ? data["chapters"] : []).select { |c| c.is_a?(Hash) && c["text"].to_s.strip.length >= 80 }
+    # 番号の付け間違いで別の章に上書きしないよう、見出しが同じ章にだけ入れる
+    list = list.filter_map do |c|
+      heading = c["text"].to_s.strip[/\A## (.+)$/, 1]&.strip
+      index = heading ? todo.keys.find { |i| chapters[i][:h2] == heading } : todo.keys.find { |i| i == c["index"].to_i }
+      index && [index, c]
+    end.to_h
     return nil if list.empty?
 
-    list.each do |c|
-      old = chapters[c["index"].to_i]
+    list.each do |index, c|
+      old = chapters[index]
       text = c["text"].to_s.strip
       text = "## #{old[:h2]}\n\n#{text}" if old[:h2] && !text.start_with?("## ")
       old[:text] = text
     end
-    check_article(column, chapters.map { |c| c[:text] }.join("\n\n"), type, brief, research, insights, questions, related, runs: 1)
+    chapters.map { |c| c[:text] }.join("\n\n")
   end
 
   def split_chapters(raw)
     raw.to_s.strip.split(/^(?=## )/).each_with_index.map { |t, i| { index: i, h2: t[/\A## (.+)$/, 1]&.strip, text: t.strip } }
   end
 
-  # どの章を、何のために直すか（最大3章）
+  # どの章を、何のために直すか。負けている疑問が先、次に同じ水準の疑問
   def chapters_to_fix(chapters, best, brief)
     todo = Hash.new { |h, k| h[k] = [] }
     comparison = best["comparison"].deep_symbolize_keys
     outline = Array(brief["outline"])
-    comparison[:items].select { |i| i[:must] && i[:verdict] == "lose" }.each do |i|
+    must = comparison[:items].select { |i| i[:must] }
+    short_of_wins = comparison[:win] < (must.size / 2.0).ceil
+    targets = must.select { |i| i[:verdict] == "lose" } + (short_of_wins ? must.select { |i| i[:verdict] == "even" } : [])
+    targets.each do |i|
       plan = outline.find { |h| Array(h["requirements"]).include?(i[:id]) }
       chapter = plan && chapters.max_by { |c| similarity(c[:h2].to_s, plan["h2"]) }
-      todo[chapter[:index]] << "読者の疑問「#{i[:question]}」に、もっと具体的に答える。#{i[:missing]}" if chapter
+      todo[chapter[:index]] << "読者の疑問「#{i[:question]}」に、もっと具体的に答える。上位記事の水準は「#{i[:best]}」。これを上回るために: #{i[:missing].presence || "計算例・判断の基準・そのまま使える文例のどれかを加える"}" if chapter
     end
     metrics = best["metrics"].deep_symbolize_keys
     (Array(metrics[:factual_issues]) + Array(metrics[:issues])).uniq.each do |issue|
@@ -621,11 +759,15 @@ module SeoArticleFlow
       chapter = chapters.find { |c| squash(c[:text]).include?(quote[0, 30]) }
       todo[chapter[:index]] << issue if chapter
     end
+    Array(best["problems"]).grep(/\A文の続きが抜けている/).each do |issue|
+      chapter = chapters.find { |c| c[:text].include?(issue[/「(.+?)」\z/, 1].to_s.delete_suffix("...")) }
+      todo[chapter[:index]] << issue if chapter
+    end
     if comparison[:extras].size < MIN_EXTRAS && (plan = outline.max_by { |h| h["example"].to_s.length })
       chapter = chapters.max_by { |c| similarity(c[:h2].to_s, plan["h2"]) }
       todo[chapter[:index]] << "読者がそのまま使える計算例・判断基準・文例のうち、まだ無いものを加える"
     end
-    todo.sort_by { |_, v| -v.size }.first(3).to_h
+    todo.to_a.sort_by.with_index { |(_, v), i| [v.any? { |t| t.start_with?("読者の疑問") } ? 0 : 1, -v.size, i] }.first(MAX_FIX_CHAPTERS).to_h
   end
 
   # ----------------------------------------------------------
