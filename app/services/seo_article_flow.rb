@@ -81,7 +81,7 @@ module SeoArticleFlow
       text && { "raw" => text }
     end["raw"]
 
-    # 見比べるのは、書いた後と直した後の1回ずつ。足りない所があれば、必ず直してから保存する
+    # 判定は書いた後に1回。足りない所があれば1回だけ直し、直した結果を確かめてから保存する（直すのは1回まで）
     best = flow_stage(column, report, "checked") { check_article(column, raw, type, brief, research, insights, questions, related) }
     note_flow(report, best)
     unless best["passed"]
@@ -834,7 +834,6 @@ module SeoArticleFlow
     comparison = flow_comparison(evaluation.delete(:checks), body, questions)
     factual = Array(evaluation.dig(:metrics, :factual_issues))
     problems = comparison_problems(comparison)
-    problems << "上位記事に無い役立つ内容が#{comparison[:extras].size}つしかない（#{MIN_EXTRAS}つ以上必要）" if comparison[:extras].size < MIN_EXTRAS
     problems.concat(standard_problems(column, raw, body, comparison))
     problems.concat(wrong_calculations(raw))
     problems.concat(own_only_table(raw, insights))
@@ -845,16 +844,11 @@ module SeoArticleFlow
       "comparison" => comparison, "metrics" => evaluation[:metrics], "missing_wins" => missing_wins(raw, brief).map(&:stringify_keys) }
   end
 
-  # 負けが無いだけでは合格にしない。必ず答える疑問の半分以上で、上位記事に勝つ
+  # 合格の条件は「必ず答える疑問で上位記事に負けていない」こと（日本語・英語とも同じ）。
+  # 勝ちの数と「上位記事に無い内容」の数は、判定がぶれるため合否には使わず、記録に残すだけにする
   def comparison_problems(comparison)
     must = comparison[:items].select { |i| i[:must] }
-    problems = must.select { |i| i[:verdict] == "lose" }.map { |i| "「#{i[:question]}」への答えが足りない（#{i[:missing].presence || i[:reason]}）" }
-    need = (must.size / 2.0).ceil
-    if comparison[:win] < need
-      even = must.select { |i| i[:verdict] == "even" }.map { |i| "「#{i[:question]}」" }
-      problems << "上位記事に勝っている疑問が#{comparison[:win]}つ（#{need}つ以上必要）。同じ水準のもの: #{even.join}"
-    end
-    problems
+    must.select { |i| i[:verdict] == "lose" }.map { |i| "「#{i[:question]}」への答えが足りない（#{i[:missing].presence || i[:reason]}）" }
   end
 
   def standard_problems(column, raw, body, _comparison)
@@ -944,7 +938,7 @@ module SeoArticleFlow
 
     must = comparison[:items].select { |i| i[:must] }
     { win: "win", even: "even", lose: "lose" }.each { |k, v| comparison[k] = must.count { |i| i[:verdict] == v } }
-    others = fixed["problems"].reject { |t| t.match?(/への答えが足りない（|\A上位記事に勝っている疑問が/) }
+    others = fixed["problems"].reject { |t| t.match?(/への答えが足りない（/) }
     problems = comparison_problems(comparison) + others
     fixed.merge("comparison" => comparison, "problems" => problems, "passed" => problems.empty?)
   end

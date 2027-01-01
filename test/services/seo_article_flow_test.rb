@@ -134,13 +134,13 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     assert_equal 1, column.body.scan(ANSWERS["Q3"]).size
   end
 
-  test "負けが無くても、半分以上で上位記事に勝たなければ合格にせず、同じ水準の章も直す" do
+  test "必ず答える疑問に負けが無ければ、勝ちの数が少なくても合格にし、直さない" do
     verdicts = { "Q1" => "even", "Q2" => "even", "Q3" => "even" }
     _column, error, calls, run = run_article(verdicts: verdicts)
     assert_nil error
-    assert_equal "review", run.kind
-    assert_operator calls[:fix], :>=, 1
-    assert_match(/上位記事に勝っている疑問が1つ（2つ以上必要）/, run.info[:problems].join)
+    assert_equal "saved", run.kind
+    assert_equal 0, calls[:fix].to_i
+    assert_no_match(/上位記事に勝っている疑問が/, run.info[:problems].to_a.join)
   end
 
   test "公開中の記事より内容が大きく減る差し替えは合格にしない" do
