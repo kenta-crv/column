@@ -107,17 +107,18 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     assert_equal "saved", run.kind
     assert_includes column.body, ANSWERS["Q4"]
     assert_nil column.published_at
-    assert_equal({ questions: 1, own: 1, facts: 1, plan: 1, draft: 1, compare: 1, check: 2, claims: 1 }, calls.to_h)
+    assert_equal({ questions: 1, own: 1, facts: 2, plan: 1, draft: 1, check: 1, claims: 1 }, calls.to_h, "材料の無い疑問があるので、調べるのは2回")
     assert_equal 3, run.info[:pages].size
     assert_operator run.info[:cost_usd], :>, 0
   end
 
   test "不合格でも新しい記事は必ず保存し、直すのは問題のある章だけ1回" do
-    fixed = [{ "index" => 2, "text" => "## 章2\n\n直したつもりの文章ですが、まだ疑問への答えが足りない状態のまま終わっています。読者は次に何をすればよいか分かりません。まだ足りません。" }]
+    fixed = [{ "index" => 2, "text" => "## 章2\n\n直したつもりの文章ですが、まだ疑問への答えが足りない状態のまま終わっています。読者は次に何をすればよいか分かりません。まだ足りません。どの順番で進めるかも書かれていません。" }]
     column, error, calls, run = run_article(first_draft: draft(answers: %w[Q1 Q2 Q3]), fixed: fixed)
     assert_nil error
     assert_equal "review", run.kind
-    assert_equal 2, calls[:fix], "点検の前と後に1回ずつ"
+    assert_equal 1, calls[:fix]
+    assert_equal 2, calls[:check], "書いた後と直した後に1回ずつ"
     assert_includes column.body, ANSWERS["Q1"]
     assert_equal true, column.evaluation_metrics.deep_stringify_keys["needs_check"]
     assert_match(/疑問4/, run.info[:problems].join)
@@ -222,9 +223,9 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
   end
 
   test "どの段階でAIが混雑しても、済んだ分を残して待ち、続きから再開して保存する" do
-    %i[questions own facts plan draft compare check].each do |stage|
+    %i[questions own facts plan draft check].each do |stage|
       calls = Hash.new(0)
-      failures = { stage => (%i[draft plan].include?(stage) ? 2 : (stage == :check ? 3 : 1)) }
+      failures = { stage => (%i[draft plan].include?(stage) ? 2 : (stage == :check ? 2 : 1)) }
       column, error, _, run = run_article(calls: calls, fail: failures)
       assert_kind_of SeoArticleFlow::WaitError, error, stage
       assert_equal "waiting", run.kind, stage
@@ -235,7 +236,7 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
       assert_equal run.id, again.id
       assert_equal "saved", again.kind, stage
       assert_includes column.body, ANSWERS["Q4"]
-      %i[questions own facts plan draft compare].take_while { |s| s != stage }.each { |s| assert_equal before[s], calls[s], "#{stage}で止まった後、#{s}の費用を二度かけない" }
+      (%i[questions own facts plan draft].take_while { |s| s != stage } - [:facts]).each { |s| assert_equal before[s], calls[s], "#{stage}で止まった後、#{s}の費用を二度かけない" }
     end
   end
 
@@ -299,15 +300,60 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     assert_includes column.body, ANSWERS["Q1"]
   end
 
-  test "費用の上限に近いときは、直しを省いて保存する" do
-    ENV["ARTICLE_BUDGET_USD"] = "0.05"
-    column, error, calls, run = run_article(first_draft: draft(answers: %w[Q1 Q2]))
+  test "費用がかさんでも、足りない章の直しを省かない" do
+    ENV["ARTICLE_BUDGET_USD"] = "0.001"
+    fixed = [{ "index" => 2, "text" => "## 章2\n\n#{ANSWERS["Q3"]}\n\n#{ANSWERS["Q4"]}" }]
+    _column, error, calls, run = run_article(first_draft: draft(answers: %w[Q1 Q2 Q3]), fixed: fixed)
     assert_nil error
-    assert_equal 0, calls[:fix]
-    assert_equal "review", run.kind
-    assert_includes column.body, ANSWERS["Q1"]
+    assert_equal 1, calls[:fix]
+    assert_equal "saved", run.kind
   ensure
     ENV.delete("ARTICLE_BUDGET_USD")
+  end
+
+  test "プログラムが付けた末尾の注記を、作り話に数えない" do
+    assert P.about_price_note?("※各社の料金と条件は、2027年1月に各社の公式サイトで確認した内容です。")
+    refute P.about_price_note?("Okuriteでは、3か月で商談が2倍になりました。")
+    notes = [{ "type" => "fabrication", "quote" => "※各社の料金と条件は、2027年1月に各社の公式サイトで確認した内容です。", "fix" => "削除する" }]
+    _column, error, _calls, run = run_article(problems: notes)
+    assert_nil error
+    assert_equal "saved", run.kind
+  end
+
+  test "直した章が空で返ってきたら、もう1回書き直させる" do
+    _column, error, calls, run = run_article(first_draft: draft(answers: %w[Q1 Q2 Q3]), fixed: [])
+    assert_nil error
+    assert_equal 2, calls[:fix]
+    assert_equal "review", run.kind
+  end
+
+  test "式を検算し、合わない計算は直す対象にする" do
+    ok = ["30,000円÷43円＝約698件", "（269,500円－55,000円）÷22,000円＝9.75件", "200円×1,000本×6か月＋10万円＝130万円", "1万通×0.1%＝10件", "30万円÷80時間＝1時間あたり3,750円", "100〜300円×1,000件＝10万〜30万円", "総費用＝初期費用＋月額"]
+    ok.each { |t| assert_empty P.wrong_calculations(t), t }
+    assert_match(/計算が合わない.*200000/, P.wrong_calculations("**2万円×10件＝30万円**").first)
+  end
+
+  test "上回る答えの数字を本文で使え、書き忘れを見つける" do
+    brief = { "outline" => [{ "h2" => "費用", "requirements" => ["Q1"], "wins" => [{ "id" => "Q1", "text" => "仮に1件43円なら、30,000円÷43円＝約698件。700件未満は同じ金額です。" }, { "id" => "Q2", "text" => "2万円×10件＝30万円" }] }] }
+    assert_equal 1, P.win_texts(brief).size, "計算の合わない答えは使わない"
+    text, = P.clean_article("## 費用\n\n境目の単価は43円です。", { facts: [], win_texts: P.win_texts(brief) }, [], Column.new(title: "費用"))
+    assert_includes text, "43円です"
+    assert_equal ["Q1"], P.missing_wins("## 費用\n\n総額で比べます。", brief).map { |w| w[:id] }
+    assert_empty P.missing_wins("## 費用\n\n30,000円÷43円＝約698件です。", brief)
+    comparison = { items: [{ id: "Q1", question: "費用はいくらか", must: true, verdict: "even", quote: "", best: "相場", missing: "" }], extras: %w[a b c], win: 0, even: 1, lose: 0 }
+    todo = P.chapters_to_fix(P.split_chapters("## 費用\n\n総額で比べます。"), { "comparison" => comparison, "metrics" => {}, "problems" => [], "missing_wins" => [] }, brief)
+    assert_includes todo.values.flatten.join, "約698件"
+  end
+
+  test "材料の無い疑問だけをもう1回調べ、番号を付け直して足す" do
+    questions = [{ "id" => "Q1", "question" => "費用", "need" => "料金", "best" => "", "must" => true }, { "id" => "Q2", "question" => "納期", "need" => "日数", "best" => "", "must" => true }]
+    asked = nil
+    report = Struct.new(:progress) { def save_progress(k, v) = progress[k] = v }.new({})
+    with_stubs(gather_facts: ->(_c, _g, qs, *_a, **k) { asked = [qs.map { |q| q["id"] }, k]; { "list" => [{ "id" => "F1", "fact" => "1,000件で5営業日", "for" => ["Q2"] }] } }) do
+      facts = P.fill_missing_facts(Column.new(title: "t"), report, {}, questions, [], "", { "list" => [{ "id" => "F1", "fact" => "1件43円", "for" => ["Q1"] }] })
+      assert_equal [["Q2"], { again: true }], asked
+      assert_equal %w[F1 F2], facts["list"].map { |f| f["id"] }
+    end
   end
 
   test "言い訳・材料に無い金額・くり返し・2つ目の表を自動で直す" do

@@ -29,6 +29,7 @@ require "nokogiri"
 #   ARTICLE_STRICT_MIN_SCORE         書き直しを止める点数。既存記事の書き直しでは、これ未満なら元の本文を残す（既定: 80）
 #   ARTICLE_REASONING_EFFORT         gpt-5系の推論量 low / medium / high（既定: medium）
 class SeoArticlePipeline
+  PRICE_NOTE = "各社の公式サイトで確認した内容です。"
   class GenerationCancelledError < StandardError; end
   # 厳格な採点で基準点に届かなかった（元の本文は変えない）
   class QualityGateError < StandardError
@@ -1179,7 +1180,8 @@ class SeoArticlePipeline
           "   答える疑問: #{h["answers"]}",
           "   形式: #{h["format"].presence || "text"}",
           ("   入れる具体物: #{h["example"]}" if h["example"].present?),
-          *Array(h["requirements"]).filter_map { |id| requirements_by_id[id.to_s] }.map { |r| "   必ず答える疑問 #{r[:id]}: #{r[:question]}" },
+          *Array(h["requirements"]).filter_map { |id| requirements_by_id[id.to_s] }.map { |r| "   必ず答える疑問 #{r[:id]}: #{r[:question]}#{"（ほかの記事の水準: #{r[:level]}。これより具体的に答える）" if r[:level].present?}" },
+          *Array(h["wins"]).select { |w| w.is_a?(Hash) && w["text"].present? && SeoArticlePipeline.wrong_calculations(w["text"]).empty? }.map { |w| "   ほかの記事を上回る答え（式・数字・文例を省かず必ず入れる） #{w["id"]}: #{w["text"]}" },
           *fact_lines,
           *Array(h["insights"]).filter_map { |id| insights_by_id[id.to_s] }.map { |ins| "   自社情報 #{ins[:id]}: #{ins[:text]}" }
         ].compact.join("\n")
@@ -1346,6 +1348,11 @@ class SeoArticlePipeline
       }
     end
 
+    # 末尾の注記はプログラムが付けたもの。点検のAIが作り話と取り違えても、問題に数えない
+    def about_price_note?(quote)
+      quote.to_s.include?(PRICE_NOTE.first(14)) || quote.to_s.start_with?("※各社の料金と条件は")
+    end
+
     # 運営者自身の結果として書かれた文が、登録された一次情報に本当にあるかを1文ずつ確かめる（作り話の検出）
     def unsupported_first_hand_claims(body, insights, facts = [])
       sources = citation_sources(body, facts)
@@ -1391,7 +1398,7 @@ class SeoArticlePipeline
         payload[:max_tokens] = 2_000
       end
       data = parse_json_object(post_json(CHAT_URL, payload, read_timeout: 300)&.dig("choices", 0, "message", "content"))
-      Array(data.is_a?(Hash) ? data["unsupported"] : []).filter_map do |u|
+      Array(data.is_a?(Hash) ? data["unsupported"] : []).reject { |u| u.is_a?(Hash) && about_price_note?(u["quote"]) }.filter_map do |u|
         next unless u.is_a?(Hash) && u["quote"].present?
 
         if u["kind"].to_s.strip == "citation"
@@ -1469,7 +1476,7 @@ class SeoArticlePipeline
         return nil
       end
 
-      problems = Array(data["problems"]).select { |pr| pr.is_a?(Hash) && PROBLEM_TYPES.key?(pr["type"].to_s) }
+      problems = Array(data["problems"]).select { |pr| pr.is_a?(Hash) && PROBLEM_TYPES.key?(pr["type"].to_s) && !about_price_note?(pr["quote"]) }
       axes = score_from_problems(problems)
       text_of = ->(pr) { "「#{pr["quote"].to_s.truncate(80)}」#{pr["fix"].present? ? "→ #{pr["fix"]}" : ""}" }
 
@@ -1717,7 +1724,7 @@ class SeoArticlePipeline
       end
       replaced = replaced.gsub(/(［\d+］)\1+/, "\\1").gsub(/( \[\d+\])\1+/, "\\1")
 
-      replaced = "#{replaced.rstrip}\n\n※各社の料金と条件は、#{Time.current.strftime("%Y年%-m月")}に各社の公式サイトで確認した内容です。" if unnamed
+      replaced = "#{replaced.rstrip}\n\n※各社の料金と条件は、#{Time.current.strftime("%Y年%-m月")}に#{PRICE_NOTE}" if unnamed
       return replaced if order.empty?
 
       heading = lang == :en ? "References" : "参考資料"

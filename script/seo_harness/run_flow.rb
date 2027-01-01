@@ -56,7 +56,8 @@ class << SeoArticlePipeline
   def top_articles(*)
     File.readlines("#{MATERIAL_DIR}/urls.txt").map(&:split).each_with_index.map { |(url, chars), i| { "rank" => i + 1, "url" => url, "title" => url, "chars" => chars.to_i, "text" => File.read("#{MATERIAL_DIR}/p#{i + 1}.txt") } }
   end
-  def own_service_pages(*); [{ title: "Okurite・Ri-Plus", text: File.read("#{MATERIAL_DIR}/own.txt") }]; end
+  # own*.txt は、自社のサービスページの文章を本番と同じ読み方で取ったもの（1ページ1ファイル）。人が書き直した文章は使わない
+  def own_service_pages(*); Dir["#{MATERIAL_DIR}/own*.txt"].sort.map { |f| { title: File.basename(f), text: File.read(f) } }; end
   def fetch_source_body(*); nil; end
   alias_method :live_post_json, :post_json
   def post_json(url, payload, read_timeout:, headers: nil)
@@ -66,7 +67,8 @@ class << SeoArticlePipeline
     if File.exist?(f)
       r = JSON.parse(File.read(f)); ArticleRunReport.current&.add_usage(payload[:model], r); return r
     end
-    abort "費用の上限に達したため止めました" if ArticleRunReport.current.cost_usd.to_f > 0.5
+    limit = ENV.fetch("STOP_USD", "0.7").to_f # 手元の試験だけの安全装置
+    abort "#{limit}ドルに達したため止めました" if ArticleRunReport.current.cost_usd.to_f > limit
     t = Time.now; r = live_post_json(url, payload, read_timeout: read_timeout, headers: headers)
     File.write(f, JSON.generate(r)) if r
     warn "AI #{payload[:model]} #{(Time.now - t).round}秒 合計#{ArticleRunReport.current.cost_usd}ドル #{r ? "" : "失敗: #{last_error}"}"
