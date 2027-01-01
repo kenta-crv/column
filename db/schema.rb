@@ -31,11 +31,16 @@ ActiveRecord::Schema.define(version: 2027_01_01_000000) do
     t.text "message"
     t.text "body"
     t.text "report"
+    t.text "progress"
+    t.boolean "strict", default: false, null: false
+    t.integer "attempts", default: 0, null: false
+    t.datetime "retry_at"
     t.datetime "adopted_at"
     t.datetime "created_at", precision: 6, null: false
     t.datetime "updated_at", precision: 6, null: false
     t.index ["column_id"], name: "index_article_runs_on_column_id"
     t.index ["created_at"], name: "index_article_runs_on_created_at"
+    t.index ["kind", "retry_at"], name: "index_article_runs_on_kind_and_retry_at"
   end
 
   create_table "autonomous_content_runs", force: :cascade do |t|

@@ -10,11 +10,16 @@ class CreateArticleRuns < ActiveRecord::Migration[6.1]
       t.text :message
       t.text :body
       t.text :report
+      t.text :progress
+      t.boolean :strict, null: false, default: false
+      t.integer :attempts, null: false, default: 0
+      t.datetime :retry_at
       t.datetime :adopted_at
       t.timestamps
     end
     add_index :article_runs, :column_id
     add_index :article_runs, :created_at
+    add_index :article_runs, [:kind, :retry_at]
 
     ArticleRun.reset_column_information
     ArticleRun.import_cached_runs!

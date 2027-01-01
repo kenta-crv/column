@@ -5,11 +5,15 @@
 #   review   新しい記事として保存したが、基準に届いていないので公開前に確認が必要
 #   draft    公開中などの本文がある記事の差し替え案（今の本文は変えていない）
 #   backup   差し替える前の本文
+#   running  作っている途中
+#   waiting  AIの混雑や残高切れで待っている（自動で続きから再開する）
 #   stopped  本文ができる前に止まった、または途中で停止した
 class ArticleRun < ApplicationRecord
   KINDS = {
     "saved" => "保存しました",
-    "review" => "要確認として保存しました",
+    "review" => "要改善として保存しました",
+    "running" => "作成中",
+    "waiting" => "自動で再開します",
     "draft" => "差し替え案として保存しました",
     "backup" => "差し替え前の本文",
     "stopped" => "途中で止まりました"
@@ -17,9 +21,15 @@ class ArticleRun < ApplicationRecord
 
   belongs_to :column, optional: true
   serialize :report, JSON
+  serialize :progress, JSON
 
   scope :recent, -> { order(created_at: :desc, id: :desc) }
   scope :waiting, -> { where(kind: "draft", adopted_at: nil) }
+  # 記事ごとの一番新しい記録のうち、不合格のままのもの
+  scope :needs_work, lambda {
+    latest = where.not(kind: %w[backup stopped]).group(:column_id).select("MAX(id)")
+    where(id: latest, kind: %w[draft review], adopted_at: nil)
+  }
 
   class << self
     def ready?
@@ -27,7 +37,7 @@ class ArticleRun < ApplicationRecord
     end
 
     def waiting_count
-      ready? ? waiting.count : 0
+      ready? ? needs_work.count : 0
     end
 
     # 今の本文を「差し替え前の本文」として残す
@@ -63,6 +73,18 @@ class ArticleRun < ApplicationRecord
 
   def kind_label
     adopted_at ? "採用しました" : KINDS.fetch(kind, kind)
+  end
+
+  # 足りない章だけを直せるか（書いたときの材料が残っている記録だけ）
+  def improvable?
+    %w[draft review].include?(kind) && adopted_at.nil? && column.present? && progress.to_h["plan"].present? && progress.to_h["checked"].present? &&
+      !self.class.where(column_id: column_id).where("id > ?", id).where.not(kind: %w[backup stopped]).exists?
+  end
+
+  # 材料を引き継いだ新しい記録を作る（元の記録と本文は残る）
+  def start_improve!
+    self.class.create!(column_id: column_id, title: title, kind: "running", strict: column.published?, report: {},
+                       progress: progress.except("autonomous_run_id").merge("improve" => true))
   end
 
   def adoptable?

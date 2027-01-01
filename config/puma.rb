@@ -27,3 +27,10 @@ preload_app! if workers_count > 0
 
 # Allow puma to be restarted by `rails restart` command.
 plugin :tmp_restart
+
+# 途中で止まった記事を自動で続きから再開する
+if workers_count > 0
+  on_worker_boot { ArticleResumer.ensure_started }
+else
+  on_booted { ArticleResumer.ensure_started }
+end

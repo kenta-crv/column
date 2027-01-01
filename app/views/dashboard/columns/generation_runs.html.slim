@@ -8,6 +8,12 @@ ruby:
     .dashboard-page-header
       h1 = @run.title
       p.dashboard-page-subtitle = "#{@run.kind_label}　／　#{@run.created_at.strftime("%Y/%m/%d %H:%M")}　／　費用 #{cost.call(info)}"
+    - if @run.improvable?
+      .image-generation-list-panel
+        h3 足りない章だけ直す
+        p 保存済みの材料を使い、下の理由にある章だけを書き直します。費用は1回 約0.1ドルです。今の本文も残ります。
+        .bulk-action-bar style="padding: 12px 0 0; border: 0; background: none;"
+          = button_to "足りない章だけ直す", improve_generation_runs_dashboard_columns_path(run_ids: [@run.id]), method: :post, class: "btn btn-primary", data: { confirm: "足りない章だけを直しますか？費用は約0.1ドルです。" }
     - if @run.adoptable?
       .image-generation-list-panel
         h3 この本文を使う
@@ -17,16 +23,12 @@ ruby:
     - if @run.message.present?
       .image-generation-list-panel
         h3 = %w[draft review].include?(@run.kind) ? "合格にならなかった理由" : "説明"
-        p = @run.message
-
-    - if info[:pages].present?
-      .image-generation-list-panel
-        h3 比べた上位3記事
-        ol style="padding-left: 20px;"
-          - info[:pages].each do |p|
-            li
-              = link_to p[:title].presence || p[:url], p[:url], target: "_blank", rel: "noopener nofollow"
-              = "（#{p[:chars]}字）"
+        - if info[:problems].present?
+          ul style="padding-left: 20px;"
+            - info[:problems].each do |problem|
+              li = problem
+        - else
+          p = @run.message
 
     - if info[:items].present?
       .image-generation-list-panel
@@ -88,28 +90,40 @@ ruby:
     .dashboard-page-header
       h1 生成の記録
       p.dashboard-page-subtitle 記事を1本作るごとの費用と、上位3記事との比較の結果です。できた本文は、合格しなかった場合もすべて残ります。
+      p
+        - if params[:filter] == "needs_work"
+          = link_to "すべての記録を見る", generation_runs_dashboard_columns_path
+        - else
+          = link_to "要改善の記事だけを見る", generation_runs_dashboard_columns_path(filter: "needs_work")
     .image-generation-list-panel
       - if @runs.present?
-        .table-wrap
-          table.rich-dashboard-table
-            thead
-              tr
-                th 記事タイトル
-                th 結果
-                th 勝ち・同等・負け
-                th 文字数
-                th 費用
-                th 日時
-            tbody
-              - @runs.each do |run|
-                - r = run.info
+        = form_with url: improve_generation_runs_dashboard_columns_path, method: :post, local: true do
+          .bulk-action-bar
+            button.btn.btn-primary type="submit" data-confirm="選んだ記事の、足りない章だけを直しますか？費用は1本 約0.1ドルです。" 選んだ記事の足りない章だけ直す
+          .table-wrap
+            table.rich-dashboard-table
+              thead
                 tr
-                  td = link_to run.title, generation_runs_dashboard_columns_path(run: run.id), class: "article-link"
-                  td = run.kind_label
-                  td = r[:lose].nil? ? "—" : "#{r[:win]}・#{r[:even]}・#{r[:lose]}"
-                  td = r[:chars] ? number_with_delimiter(r[:chars]) : "—"
-                  td = cost.call(r)
-                  td.date-text = run.created_at.strftime("%Y/%m/%d %H:%M")
+                  th width="40"
+                  th 記事タイトル
+                  th 結果
+                  th 勝ち・同等・負け
+                  th 文字数
+                  th 費用
+                  th 日時
+              tbody
+                - @runs.each do |run|
+                  - r = run.info
+                  tr
+                    td
+                      - if run.improvable?
+                        input type="checkbox" name="run_ids[]" value=run.id class="table-checkbox" aria-label="選ぶ"
+                    td = link_to run.title, generation_runs_dashboard_columns_path(run: run.id), class: "article-link"
+                    td = run.kind_label
+                    td = r[:lose].nil? ? "—" : "#{r[:win]}・#{r[:even]}・#{r[:lose]}"
+                    td = r[:chars] ? number_with_delimiter(r[:chars]) : "—"
+                    td = cost.call(r)
+                    td.date-text = run.created_at.strftime("%Y/%m/%d %H:%M")
         .pagination-nav = paginate @runs
       - else
         p.image-generation-empty まだ記録はありません。

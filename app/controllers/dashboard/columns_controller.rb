@@ -5,7 +5,7 @@ class Dashboard::ColumnsController < ApplicationController
   IMAGE_GENERATION_PER_PAGE_OPTIONS = [30, 50, 100].freeze
 
   before_action :authenticate_admin_or_client!
-  before_action :require_admin!, only: [:management, :trial_progress, :generation_runs, :adopt_generation_run]
+  before_action :require_admin!, only: [:management, :trial_progress, :generation_runs, :adopt_generation_run, :improve_generation_runs]
   before_action :enforce_client_genre_param!, only: [:index, :export]
   before_action :assign_dashboard_genre_options, only: [:index, :image_generation]
 
@@ -128,7 +128,24 @@ class Dashboard::ColumnsController < ApplicationController
   def generation_runs
     return @run = ArticleRun.find(params[:run]) if params[:run].present?
 
-    @runs = ArticleRun.recent.page(params[:page]).per(50)
+    ArticleResumer.ensure_started
+    scope = ArticleRun.recent
+    scope = scope.needs_work if params[:filter] == "needs_work"
+    @runs = scope.page(params[:page]).per(50)
+  end
+
+  # 選んだ記録の、足りない章だけを直す（1本ずつ順に進める）
+  def improve_generation_runs
+    runs = ArticleRun.where(id: Array(params[:run_ids])).select(&:improvable?)
+    return redirect_back(fallback_location: generation_runs_dashboard_columns_path, alert: "直せる記録が選ばれていません。") if runs.empty?
+
+    ids = runs.map { |run| run.start_improve!.id }
+    Thread.new do
+      Rails.application.executor.wrap { ArticleRun.where(id: ids).order(:id).each { |run| ArticleResumer.resume(run) } }
+    rescue StandardError => e
+      Rails.logger.error("[ImproveRuns] #{e.class}: #{e.message}")
+    end
+    redirect_to generation_runs_dashboard_columns_path, notice: "#{ids.size}本の足りない章を直し始めました。終わると、この一覧に結果が出ます。"
   end
 
   # 差し替え案・差し替え前の本文を、記事の本文にする

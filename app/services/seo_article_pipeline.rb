@@ -66,6 +66,7 @@ class SeoArticlePipeline
   class << self
     include SeoArticlePipelineEnPrompts
     include SeoArticleCompetition
+    include SeoArticleFlow
     def enabled?
       ENV.fetch("ARTICLE_PIPELINE", "v2").to_s.strip.downcase != "legacy"
     end
@@ -142,13 +143,23 @@ class SeoArticlePipeline
     # 入口
     # ==========================================================
     # strict: true は既存記事の書き直し用。厳格な採点で基準点（ARTICLE_STRICT_MIN_SCORE）に届かなければ保存しない
-    def generate!(column, strict: false)
-      ArticleRunReport.track(column) do |report|
-        generate_article!(column, strict: strict)
-      rescue GenerationCancelledError, GenerateColumnBodyJob::StopRequested
+    # resume: 途中で止まった記録（ArticleRun）を渡すと、済んだ段階を飛ばして続きから進める
+    # improve: 保存済みの記録を渡すと、足りない章だけを直す
+    def generate!(column, strict: false, resume: nil, improve: nil)
+      ArticleRunReport.track(column, strict: strict, run: resume || improve) do |report|
+        if improve
+          improve_flow!(column, report)
+        elsif GptGenerationLocale.english?
+          generate_article!(column, strict: strict)
+        else
+          raise "タイトルが空です" if column.title.blank?
+
+          run_flow!(column, report, strict: strict)
+        end
+      rescue GenerationCancelledError, GenerateColumnBodyJob::StopRequested, SeoArticleFlow::WaitError, GenerationQuota::ExceededError
         raise
       rescue StandardError => e
-        raise if report.body.blank? || GptGenerationLocale.failed_output?(report.body)
+        raise if report.kind || report.body.blank? || GptGenerationLocale.failed_output?(report.body)
 
         keep_unfinished!(column, report, e)
       end
@@ -1166,7 +1177,7 @@ class SeoArticlePipeline
           "   答える疑問: #{h["answers"]}",
           "   形式: #{h["format"].presence || "text"}",
           ("   入れる具体物: #{h["example"]}" if h["example"].present?),
-          *Array(h["requirements"]).filter_map { |id| requirements_by_id[id.to_s] }.map { |r| "   上位記事を超える項目 #{r[:id]}: #{r[:question]}（上位の水準: #{r[:best]}）" },
+          *Array(h["requirements"]).filter_map { |id| requirements_by_id[id.to_s] }.map { |r| "   必ず答える疑問 #{r[:id]}: #{r[:question]}" },
           *fact_lines,
           *Array(h["insights"]).filter_map { |id| insights_by_id[id.to_s] }.map { |ins| "   自社情報 #{ins[:id]}: #{ins[:text]}" }
         ].compact.join("\n")
@@ -1211,8 +1222,10 @@ class SeoArticlePipeline
 
         【書き方（厳守）】
         - #{language_rule}
-        - 文字数の目標・上限は無い。割り当てられた「上位記事を超える項目」すべてに、上位の水準より具体的に答えるのに必要な量を書く。短くまとめるために項目を省かない。同じ内容の言い換え、一般論、前置きで長くしない
-        - C1 などの項目IDは本文に書かない。上位記事の文章を写さず、自分の言葉で書く
+        - 文字数の目標・上限は無い。割り当てられた「必ず答える疑問」すべてに、読者がそのまま使える具体さで答えるのに必要な量を書く。短くまとめるために疑問を省かない。同じ内容の言い換え、一般論、前置きで長くしない
+        - Q1 などの疑問のIDは本文に書かない。ほかの記事の文章を写さず、自分の言葉で書く
+        - 読者に必要な答えだけを書く。調べても分からなかったこと、公開情報の限界、比較できない理由、記事の作り方の説明は書かない
+        - 同じ金額・同じ会社の例は、割り当てられた1つの章だけで使う。ほかの章でもう一度書かない
         - 冒頭（見出しなし）は#{lang == :en ? "60〜90 words" : "200〜300字"}。最初の2文で結論を言い、続けてこの記事で分かることを1文で示す
         - タイトルが問い（「〜とは？」「〜すべき？」など）の場合は、冒頭の最初の文でその問いに直接答える（「〜とは」なら定義を書く）
         - 各H2の最初の1〜2文で、その見出しの答えを言い切る。その後に理由・具体例・手順・判断基準を書く
@@ -1267,16 +1280,17 @@ class SeoArticlePipeline
     # 厳格な採点（記事全文を読み、専門メディアの編集長が公開可否を判断する水準）。
     # 旧来の EvaluateColumnQualityJob の評価軸は使わない
     # 採点は1回ごとのぶれが大きい（同じ記事で±10点）ため、2回採点して平均する
-    def strict_evaluate(column, body, brief, insights = [], facts = [])
+    # questions を渡すと、上位記事との比較も同じ採点の中で行い、結果を :checks に入れる
+    def strict_evaluate(column, body, brief, insights = [], facts = [], questions: nil, runs: 2)
       sources = citation_sources(body, facts)
       # 記事の言語はスレッドごとの設定のため、採点用のスレッドにも引き継ぐ（引き継がないと英語記事を日本語の基準で採点してしまう）
       language = Thread.current[:gpt_generation_language]
       report = ArticleRunReport.current
-      threads = 2.times.map do
+      threads = runs.times.map do
         Thread.new do
           Thread.current[:gpt_generation_language] = language
           ArticleRunReport.current = report
-          strict_evaluate_once(column, body, brief, insights, sources)
+          strict_evaluate_once(column, body, brief, insights, sources, questions)
         end
       end
       claims_thread = Thread.new do
@@ -1285,11 +1299,12 @@ class SeoArticlePipeline
         unsupported_first_hand_claims(body, insights, facts)
       end
       results = threads.map(&:value).compact
-      results = [strict_evaluate_once(column, body, brief, insights, sources)].compact if results.empty?
+      results = [strict_evaluate_once(column, body, brief, insights, sources, questions)].compact if results.empty?
       claims = claims_thread.value || []
       return nil if results.empty?
 
       merged = results.size == 1 ? results.first : average_evaluations(results)
+      merged = merged.merge(checks: results.map { |r| r[:checks] }) if questions
       return merged if claims.empty?
 
       # 作り話・出典の付け間違いは件数と重さに応じて減点し、直す箇所に加える
@@ -1427,12 +1442,12 @@ class SeoArticlePipeline
       axes
     end
 
-    def strict_evaluate_once(column, body, brief, insights = [], sources = "")
+    def strict_evaluate_once(column, body, brief, insights = [], sources = "", questions = nil)
       payload = {
         model: eval_model,
         messages: [
           { role: "system", content: GptGenerationLocale.english? ? evaluation_system_prompt_en : "あなたは専門メディアの編集長です。公開してよい品質かを厳しく判定し、指定のJSONだけを返します。" },
-          { role: "user", content: strict_evaluation_prompt(column, body, brief, insights, sources) }
+          { role: "user", content: strict_evaluation_prompt(column, body, brief, insights, sources) + (questions ? questions_prompt(questions) : "") }
         ],
         response_format: { type: "json_object" }
       }
@@ -1456,6 +1471,7 @@ class SeoArticlePipeline
       text_of = ->(pr) { "「#{pr["quote"].to_s.truncate(80)}」#{pr["fix"].present? ? "→ #{pr["fix"]}" : ""}" }
 
       {
+        checks: data.slice("answers", "extras"),
         overall_score: axes.values.sum { |a| a[:score] }.to_f,
         metrics: {
           axes: axes,

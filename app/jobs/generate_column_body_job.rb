@@ -13,7 +13,7 @@ class GenerateColumnBodyJob < ApplicationJob
     job.mark_generation_failed!(error)
   end
 
-  # 上位3記事を読めない・上位3記事に届かない記事は、自動でやり直さない（やり直すたびにAIの利用料がかかるため）
+  # 英語の記事で、上位3記事を読めない・上位3記事に届かないときは、自動でやり直さない（やり直すたびにAIの利用料がかかるため）
   discard_on(SeoArticleCompetition::NotComparableError, SeoArticlePipeline::QualityGateError) do |job, error|
     Rails.logger.warn("[GenerateColumnBodyJob] not saved column_id=#{job.arguments.first} #{error.message}")
   end
@@ -86,6 +86,13 @@ class GenerateColumnBodyJob < ApplicationJob
 
       # 新パイプラインは生成中に厳格な採点を済ませているため、旧来の評価軸では採点しない
       run_quality_evaluation!(column.id) unless ColumnBodyGenerator.service_class_for(column) == SeoArticlePipeline
+
+    rescue SeoArticleFlow::WaitError => e
+      # AIの混雑・残高切れ。済んだ分は保存してあり、ArticleResumer が自動で続きから再開する
+      run = ArticleRun.where(column_id: column.id, kind: "waiting").order(:id).last
+      run&.update!(progress: run.progress.to_h.merge("autonomous_run_id" => autonomous_run_id)) if autonomous_run_id.present?
+      ArticleResumer.ensure_started
+      Rails.logger.warn("[GenerateColumnBodyJob] waiting column_id=#{column_id} #{e.message}")
 
     rescue StopRequested
       column.reload

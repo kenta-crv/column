@@ -211,7 +211,7 @@
     p
       = link_to "生成の記録（できた本文・費用・上位3記事との比較）", generation_runs_dashboard_columns_path
       - if waiting.positive?
-        = "　確認待ちの差し替え案 #{waiting}件"
+        = link_to "　要改善 #{waiting}件", generation_runs_dashboard_columns_path(filter: "needs_work")
   .generation-stats
     .stat-item
       .stat-label = t("drafity.dashboard.columns.realtime_generating")

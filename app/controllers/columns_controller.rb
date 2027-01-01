@@ -863,6 +863,11 @@ class ColumnsController < ApplicationController
               GenerationChannelBroadcaster.broadcast(column.reload)
               BulkRewriteLog.record(column, passed: true, score: column.quality_score)
               Rails.logger.info("[BulkRewrite] completed column_id=#{column_id}")
+            rescue SeoArticleFlow::WaitError => e
+              # 済んだ分は保存してあり、自動で続きから再開する。表示は「作成中」のままにして、次の記事へ進む
+              BulkRewriteLog.record(column, passed: false, score: nil, feedback: e.message)
+              ArticleResumer.ensure_started
+              Rails.logger.warn("[BulkRewrite] waiting column_id=#{column_id} #{e.message}")
             rescue SeoArticlePipeline::QualityGateError => e
               # 基準点に届かない場合は元の本文のまま次の記事へ進む
               column.update_columns(generation_status: "completed")

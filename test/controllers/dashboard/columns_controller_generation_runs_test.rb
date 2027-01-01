@@ -7,6 +7,7 @@ class Dashboard::ColumnsControllerGenerationRunsTest < ActionDispatch::Integrati
     host! "drafity.pro"
     @column = Column.create!(title: "営業代行の費用", article_type: "child", genre: "app", status: "completed", body: "公開中の本文です。", published_at: Time.current, code: "run-#{SecureRandom.hex(3)}")
     report = ArticleRunReport.new(@column)
+    report.start
     report.add_usage("gpt-5.6-terra", { "usage" => { "prompt_tokens" => 100_000, "completion_tokens" => 10_000 } })
     report.pages = [{ rank: 1, title: "上位の記事", url: "https://top.example/a", chars: 9_000 }]
     report.comparison = { win: 9, even: 11, lose: 1, extras: ["計算例"], items: [{ id: "C1", question: "初期費用はいくらか", verdict: "lose", reason: "金額が無い", missing: "各社の金額" }] }
@@ -25,13 +26,13 @@ class Dashboard::ColumnsControllerGenerationRunsTest < ActionDispatch::Integrati
     get generation_runs_dashboard_columns_path(run: @run_id)
     assert_response :success
     assert_includes response.body, "保存しなかった本文です。"
-    assert_includes response.body, "https://top.example/a"
+    refute_includes response.body, "https://top.example/a"
     assert_includes response.body, "各社の金額"
     refute_includes response.body, "<script>alert(1)</script>"
     get dashboard_columns_path
     assert_response :success
     assert_includes response.body, generation_runs_dashboard_columns_path
-    assert_includes response.body, "確認待ちの差し替え案"
+    assert_includes response.body, "要改善"
   end
 
   test "ボタンを押すと差し替え案が記事の本文になり、前の本文へも戻せる" do
