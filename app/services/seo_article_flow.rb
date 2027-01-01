@@ -14,6 +14,7 @@ module SeoArticleFlow
 
   PAGES = 3
   MAX_RANK = 20
+  OWN_ABSENCE = /(?:明記|記載|掲載|公開|記述)(?:が|は)?(?:されて)?(?:い)?(?:ない|ありません|いません|ません)|未掲載|未記載|非公開/.freeze # 「書かれていない」は自社の事実にしない
   MIN_ARTICLE_CHARS = 2_000   # これより短いページは、記事ではない（会社の料金ページなど）とみなす
   PAGE_TEXT_LIMIT = 40_000   # 上位記事は途中で切らず、最後まで渡す
   MUST_MAX = 10
@@ -272,6 +273,8 @@ module SeoArticleFlow
       - 取り出すもの: サービス名と何をするものか、料金、初期費用、件数の上限、契約期間、任せられること、別にかかる費用
       - 取り出さないもの: 利用者の声、導入の効果、実績の数、他社との優劣、「最大化」などの宣伝の言葉
       - 1件に1つのプラン・1つの内容だけを書く。サービス名を必ず入れ、ページの数字を変えない。3〜8件
+      - 料金と件数の上限があるプランは、プランごとに必ず取り出す
+      - ページに書かれていないことは取り出さない。「明記されていない」「未掲載」とも書かない
 
       【出力（JSONのみ）】{ "facts": ["〇〇の△△プランは、初期費用〇円、月額〇円。…"] }
 
@@ -282,7 +285,8 @@ module SeoArticleFlow
 
     digits = ->(t) { t.to_s.tr("０-９", "0-9").delete(",，").scan(/\d+/) }
     known = digits.call(text)
-    { "list" => Array(data["facts"]).map(&:to_s).map(&:strip).reject(&:empty?).select { |f| (digits.call(f) - known).empty? }.first(8) }
+    { "list" => Array(data["facts"]).map(&:to_s).map(&:strip).reject(&:empty?).select { |f| (digits.call(f) - known).empty? }
+                                 .reject { |f| f.match?(OWN_ABSENCE) }.first(8) }
   end
 
   def own_service_pages(column, genre)
@@ -292,7 +296,7 @@ module SeoArticleFlow
 
     urls = ["https://#{host}#{path.presence || "/"}"]
     urls += Array(genre.dig(:genre_data, :service_paths)).map { |pt| "https://#{host}#{pt}" }
-    urls.uniq.first(3).filter_map { |url| fetch_page_outline(url) }
+    urls.uniq.first(3).filter_map { |url| fetch_page_outline(url, whole: true) }
   end
 
   def flow_insights(own)

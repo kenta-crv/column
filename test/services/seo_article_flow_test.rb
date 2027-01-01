@@ -411,4 +411,35 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     assert_includes writing, "必ず答える疑問 Q1: 疑問1"
     assert_no_match(/上位の水準|target_length|全体で約/, writing)
   end
+
+  test "自社サービスのページは、段落ではない料金表も読む" do
+    plan = ->(name, price) { "<div class=card><h3>#{name}</h3><p>説明です。</p><div><span>初期費用</span><span>50,000円</span></div><div><span>月額費用</span><span><s>#{price}</s></span></div></div>" }
+    html = "<html><head><title>自社</title></head><body><nav>メニュー</nav><h2>料金のご案内</h2>#{"<p>サービスの説明文です。</p>" * 30}#{plan.call("スタンダードプラン", "198,000円")}<article>#{"声" * 90}</article></body></html>"
+    refute_includes P.parse_page_outline(html, "https://x.example/")[:text], "198,000円"
+    text = P.parse_page_outline(html, "https://x.example/", whole: true)[:text]
+    assert_includes text, "スタンダードプラン"
+    assert_match(/初期費用\n50,000円\n月額費用\n198,000円/, text)
+    refute_includes text, "メニュー"
+  end
+
+  test "管理画面に登録したジャンルでも、料金のあるページを全部読みに行く" do
+    ServiceGenre.where(client_id: nil, key: "app").delete_all
+    ServiceGenre.create!(key: "app", ja: "営業代行", service_name: "Okurite", hosts: ["okurite.pro"], column_cta: { "enabled" => "true", "path" => "/okurite" })
+    GenreRegistry.reload! if GenreRegistry.respond_to?(:reload!)
+    column = Column.create!(title: "テレアポ代行の費用", article_type: "child", genre: "app", status: "draft", code: "own-#{SecureRandom.hex(3)}")
+    urls = []
+    with_stubs(fetch_page_outline: ->(url, **opt) { urls << [url, opt[:whole]]; nil }) do
+      P.own_service_pages(column, P.send(:resolve_genre, column, :ja))
+    end
+    assert_equal [["https://okurite.pro/okurite", true], ["https://okurite.pro/sales", true]], urls
+  end
+
+  test "「ページに書かれていない」は自社の事実として使わない" do
+    column = Column.new(title: "テレアポ代行の費用", genre: "app")
+    reply = { "facts" => ["Ri-Plusの料金はページ内に明記されていません。", "Okuriteの送信上限はページ内に明記されていない。", "Ri-Plusのスタンダードプランは、初期費用50,000円、月額198,000円。", "Okuriteは契約期間の縛りがない。"] }
+    with_stubs(fetch_page_outline: ->(url, **_) { { url: url, title: "自社", text: "初期費用 50,000円 月額 198,000円", headings: [] } },
+               flow_json: ->(*_, **_k) { reply }, original_insights: ->(*_) { [] }) do
+      assert_equal reply["facts"].last(2), P.own_information(column, { genre_data: { host: ["okurite.pro"] } })["list"]
+    end
+  end
 end

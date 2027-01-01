@@ -798,6 +798,8 @@ module GenreRegistry
       fallback = FALLBACK_GENRES[canonical_key(key)&.to_sym]
       return hash if fallback.blank? || !hash.is_a?(Hash)
 
+      # 管理画面に入力欄が無い設定は、コードの値を使う（料金のあるページの場所など）
+      hash[:service_paths] = hash[:service_paths].presence || fallback[:service_paths] if fallback[:service_paths]
       hash[:en] = hash[:en].presence || fallback[:en]
       %i[keywords_en strong_points_en columns_index_description_en].each do |field|
         hash[field] = hash[field].presence || fallback[field]

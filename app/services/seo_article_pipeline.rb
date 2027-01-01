@@ -1978,7 +1978,7 @@ class SeoArticlePipeline
       hosts.compact.uniq
     end
 
-    def fetch_page_outline(url, redirects: 2)
+    def fetch_page_outline(url, redirects: 2, whole: false)
       uri = URI.parse(url)
       return nil unless uri.is_a?(URI::HTTP)
 
@@ -1990,21 +1990,22 @@ class SeoArticlePipeline
       end
 
       if res.is_a?(Net::HTTPRedirection) && redirects.positive? && res["location"].present?
-        return fetch_page_outline(URI.join(url, res["location"]).to_s, redirects: redirects - 1)
+        return fetch_page_outline(URI.join(url, res["location"]).to_s, redirects: redirects - 1, whole: whole)
       end
       return nil unless res.is_a?(Net::HTTPSuccess) && res["content-type"].to_s.include?("html")
 
       html = res.body.to_s.byteslice(0, 3_000_000).force_encoding("UTF-8").scrub
-      parse_page_outline(html, url)
+      parse_page_outline(html, url, whole: whole)
     rescue StandardError => e
       Rails.logger.info("[SeoArticlePipeline] page fetch skipped #{url}: #{e.class}")
       nil
     end
 
-    def parse_page_outline(html, url)
+    # whole: 自社サービスのページ用。料金表などは段落や表で書かれていないことが多いため、見えている文字を全部読む
+    def parse_page_outline(html, url, whole: false)
       doc = Nokogiri::HTML(html)
       doc.css("script, style, noscript, nav, header, footer, aside, form").remove
-      main = main_content(doc)
+      main = whole ? doc.at_css("body") : main_content(doc)
       return nil unless main
 
       headings = main.css("h2, h3").filter_map do |h|
@@ -2020,7 +2021,7 @@ class SeoArticlePipeline
         url: url,
         title: doc.at_css("title")&.text.to_s.strip.truncate(80),
         chars: main.text.gsub(/\s+/, "").length,
-        text: page_text(main),
+        text: whole ? visible_text(main) : page_text(main),
         headings: headings
       }
     end
@@ -2029,6 +2030,10 @@ class SeoArticlePipeline
     def main_content(doc)
       length = ->(node) { node.text.gsub(/\s+/, "").length }
       [doc.css("article").max_by(&length), doc.css("main").max_by(&length)].compact.find { |n| length.call(n) >= SeoArticleFlow::MIN_ARTICLE_CHARS } || doc.at_css("body")
+    end
+
+    def visible_text(main)
+      main.xpath(".//text()").map { |t| t.text.gsub(/\s+/, " ").strip }.reject(&:empty?).join("\n").truncate(SeoArticleCompetition::MAX_PAGE_CHARS)
     end
 
     # 本文を、見出し・表の行・箇条書きの区切りが分かる形の文章にする
