@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema.define(version: 2026_12_28_000000) do
+ActiveRecord::Schema.define(version: 2027_01_01_000000) do
 
   create_table "admins", force: :cascade do |t|
     t.string "email", default: "", null: false
@@ -22,6 +22,20 @@ ActiveRecord::Schema.define(version: 2026_12_28_000000) do
     t.datetime "updated_at", precision: 6, null: false
     t.index ["email"], name: "index_admins_on_email", unique: true
     t.index ["reset_password_token"], name: "index_admins_on_reset_password_token", unique: true
+  end
+
+  create_table "article_runs", force: :cascade do |t|
+    t.bigint "column_id", null: false
+    t.string "title"
+    t.string "kind", default: "stopped", null: false
+    t.text "message"
+    t.text "body"
+    t.text "report"
+    t.datetime "adopted_at"
+    t.datetime "created_at", precision: 6, null: false
+    t.datetime "updated_at", precision: 6, null: false
+    t.index ["column_id"], name: "index_article_runs_on_column_id"
+    t.index ["created_at"], name: "index_article_runs_on_created_at"
   end
 
   create_table "autonomous_content_runs", force: :cascade do |t|

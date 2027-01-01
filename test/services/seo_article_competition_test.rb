@@ -96,7 +96,7 @@ class SeoArticleCompetitionTest < ActiveSupport::TestCase
   end
 
   # 生成の最初から保存までを、固定の応答で通す
-  def run_generate(first_article:, inserts:, pages: PAGES, strict: true, score_problems: [])
+  def run_generate(first_article:, inserts:, pages: PAGES, strict: true, score_problems: [], body: "元の本文です。", broken_compare: false)
     judge_role = method(:judge)
     calls = Hash.new(0)
     stubs = {
@@ -108,6 +108,8 @@ class SeoArticleCompetitionTest < ActiveSupport::TestCase
           { "requirements" => REQS.map { |r| { "question" => r[:question], "best" => r[:best], "pages" => [1] } } }
         else
           calls[:compare] += 1
+          raise "AIのエラー" if broken_compare
+
           judge_role.call(prompt)
         end
       },
@@ -129,7 +131,7 @@ class SeoArticleCompetitionTest < ActiveSupport::TestCase
       patch_article: ->(*_args, **_kw) { nil },
       post_json: ->(*_args, **_kw) { raise "有料のAIを呼ぼうとした" }
     }
-    column = Column.create!(title: "営業KPIのトラッキング", article_type: "child", genre: "app", body: "元の本文です。", status: "completed")
+    column = Column.create!(title: "営業KPIのトラッキング", article_type: "child", genre: "app", body: body, status: "completed")
     error = nil
     with_stubs(stubs) do
       P.generate!(column, strict: strict)
@@ -166,15 +168,6 @@ class SeoArticleCompetitionTest < ActiveSupport::TestCase
     end
   end
 
-  # 一時的に記録先を用意する（試験環境のキャッシュは何も残さない設定のため）
-  def with_memory_cache
-    original = Rails.cache
-    Rails.cache = ActiveSupport::Cache::MemoryStore.new
-    yield
-  ensure
-    Rails.cache = original
-  end
-
   test "負けた項目だけを追加で調べ、見つかった事実を使って加筆し、保存する" do
     asked = []
     facts_seen = []
@@ -184,14 +177,14 @@ class SeoArticleCompetitionTest < ActiveSupport::TestCase
     }
     strengthen = P.method(:strengthen_article)
     column = error = nil
-    with_memory_cache do
+    begin
       with_stubs(add_missing_facts: adder, strengthen_article: ->(c, raw, cmp, research, ins) { facts_seen << research[:facts].size; strengthen.call(c, raw, cmp, research, ins) }) do
         column, error, = run_generate(first_article: article([1, 2, 3]), inserts: [{ "after_block" => 7, "text" => "## 見出し4\n\n#{sentence(4)}\n\n#{sentence(5)}" }])
       end
-      run = ArticleRunReport.find(ArticleRunReport.entries.first[:id])
-      assert_equal "保存しました", run[:result]
-      assert_equal 3, run[:pages].size
-      assert_equal 0, run[:lose]
+      run = column.reload && ArticleRun.where(column_id: column.id, kind: "saved").first
+      assert_equal 3, run.info[:pages].size
+      assert_equal 0, run.info[:lose]
+      assert_equal "元の本文です。", ArticleRun.find_by(column_id: column.id, kind: "backup").body
     end
     assert_nil error
     assert_equal [%w[C4 C5]], asked
@@ -199,18 +192,61 @@ class SeoArticleCompetitionTest < ActiveSupport::TestCase
     assert_includes column.body, sentence(5)
   end
 
-  test "保存しなかった記事も、本文と理由と比べた記事が記録に残る" do
-    with_memory_cache do
-      column, error, = with_stubs(add_missing_facts: ->(*) { [] }) { run_generate(first_article: article([1, 2, 3]), inserts: []) }
-      assert_kind_of P::QualityGateError, error
-      assert_equal "元の本文です。", column.body
-      summary = ArticleRunReport.entries.first
-      assert_equal "保存していません", summary[:result]
-      run = ArticleRunReport.find(summary[:id])
-      assert_includes run[:body], sentence(1)
-      assert_equal %w[https://top1.example/a https://top2.example/a https://top3.example/a], run[:pages].map { |p| p[:url] }
-      assert_match(/疑問4/, run[:message])
+  test "本文がある記事が基準に届かないときは、今の本文を変えず、差し替え案として必ず保存する" do
+    column, error, = with_stubs(add_missing_facts: ->(*) { [] }) { run_generate(first_article: article([1, 2, 3]), inserts: []) }
+    assert_kind_of P::QualityGateError, error
+    assert_equal "元の本文です。", column.body
+    run = ArticleRun.find_by!(column_id: column.id)
+    assert_equal "draft", run.kind
+    assert_includes run.body, sentence(1)
+    assert_match(/疑問4/, run.message)
+    assert_equal %w[https://top1.example/a https://top2.example/a https://top3.example/a], run.info[:pages].map { |p| p[:url] }
+
+    run.adopt!
+    assert_includes column.reload.body, sentence(1)
+    backup = ArticleRun.find_by!(column_id: column.id, kind: "backup")
+    assert_equal "元の本文です。", backup.body
+    refute run.adoptable?
+    backup.adopt!
+    assert_equal "元の本文です。", column.reload.body
+  end
+
+  test "新しい記事が基準に届かないときは、公開せずに要確認として記事に保存する" do
+    column, error, = with_stubs(add_missing_facts: ->(*) { [] }) { run_generate(first_article: article([1, 2, 3]), inserts: [], strict: false, body: nil) }
+    assert_nil error
+    assert_includes column.body, sentence(1)
+    assert_nil column.published_at
+    metrics = column.evaluation_metrics.deep_stringify_keys
+    assert_equal true, metrics["needs_check"]
+    assert_match(/要確認.*疑問4/, metrics["feedback"])
+    assert_equal "review", ArticleRun.find_by!(column_id: column.id).kind
+    assert Class.new { include ColumnsHelper }.new.column_needs_check?(column)
+  end
+
+  test "書き上げた後にAIのエラーが出ても、本文は残る" do
+    column, error, = with_stubs(add_missing_facts: ->(*) { [] }) do
+      run_generate(first_article: article([1, 2, 3, 4, 5]), inserts: [], strict: false, body: nil, broken_compare: true)
     end
+    assert_nil error
+    assert_includes column.body, sentence(5)
+    assert_equal "review", ArticleRun.find_by!(column_id: column.id).kind
+  end
+
+  test "加筆しても負けが減らなければ、そこで止めて費用をかけない" do
+    _column, _error, calls = with_stubs(add_missing_facts: ->(*) { [] }) do
+      run_generate(first_article: article([1, 2, 3]), inserts: [{ "after_block" => 7, "text" => "関係のない段落をここに一つ加えただけの文です。" }])
+    end
+    assert_equal 1, calls[:strengthen]
+  end
+
+  test "記録の保存先が無いときは、AIを呼ぶ前に止める" do
+    original = ArticleRun.method(:ready?)
+    ArticleRun.define_singleton_method(:ready?) { false }
+    _column, error, calls = run_generate(first_article: article([1]), inserts: [])
+    assert_kind_of ArticleRunReport::NotReadyError, error
+    assert_empty calls
+  ensure
+    ArticleRun.define_singleton_method(:ready?, original)
   end
 
   test "直していない項目の判定は引き継ぎ、負けた項目だけを比べ直す" do

@@ -23,7 +23,7 @@ namespace :columns do
       rescue SeoArticlePipeline::QualityGateError => e
         column.update_columns(generation_status: "completed")
         BulkRewriteLog.record(column, passed: false, score: e.score, feedback: e.feedback)
-        puts "[rewrite] id=#{column.id} #{column.title}: #{e.score}点のため元の本文のまま残しました（#{e.feedback.to_s.truncate(300)}）"
+        puts "[rewrite] id=#{column.id} #{column.title}: #{e.score}点のため、差し替え案として保存しました（公開中の本文は変えていません。管理画面の「生成の記録」で採用できます）（#{e.feedback.to_s.truncate(300)}）"
       rescue StandardError => e
         column.update_columns(generation_status: "completed")
         BulkRewriteLog.record(column, passed: false, score: nil, feedback: "#{e.class}: #{e.message}".truncate(300))

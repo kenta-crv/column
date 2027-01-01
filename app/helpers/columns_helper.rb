@@ -261,6 +261,8 @@ module ColumnsHelper
     return false unless column.generated_body? && !column.published?
 
     metrics = column.evaluation_metrics.is_a?(Hash) ? column.evaluation_metrics.deep_stringify_keys : {}
+    return true if metrics["needs_check"] == true
+
     metrics["evaluator"].present? && column.quality_score.to_f.positive? && column.quality_score.to_f < SeoArticlePipeline.strict_min_score
   end
 

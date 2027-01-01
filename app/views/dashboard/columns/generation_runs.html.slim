@@ -1,28 +1,36 @@
 ruby:
-  cost = ->(r) { r[:cost_usd] ? "約#{format("%.2f", r[:cost_usd])}ドル" : "料金が未登録のモデルのため計算できません" }
+  cost = ->(i) { i[:cost_usd] ? "約#{format("%.2f", i[:cost_usd])}ドル" : "—" }
   verdicts = { "win" => "勝ち", "even" => "同等", "lose" => "負け" }
 
 .image-generation-page
   - if @run
+    - info = @run.info
     .dashboard-page-header
-      h1 = @run[:title]
-      p.dashboard-page-subtitle = "#{@run[:result]}　／　#{Time.zone.parse(@run[:started_at]).strftime("%Y/%m/%d %H:%M")}　／　#{cost.call(@run)}"
-    - if @run[:message].present?
+      h1 = @run.title
+      p.dashboard-page-subtitle = "#{@run.kind_label}　／　#{@run.created_at.strftime("%Y/%m/%d %H:%M")}　／　費用 #{cost.call(info)}"
+    - if @run.adoptable?
       .image-generation-list-panel
-        h3 保存しなかった理由
-        p = @run[:message]
-
-    .image-generation-list-panel
-      h3 比べた上位3記事
-      ol style="padding-left: 20px;"
-        - Array(@run[:pages]).each do |p|
-          li
-            = link_to p[:title].presence || p[:url], p[:url], target: "_blank", rel: "noopener nofollow"
-            = "（#{p[:chars]}字）"
-
-    - if @run[:items].present?
+        h3 この本文を使う
+        p = @run.column.published? ? "押すと、公開中の記事の本文がこの本文に替わります。今の本文も残るので、後から戻せます。" : "押すと、記事の本文がこの本文に替わります。今の本文も残るので、後から戻せます。"
+        .bulk-action-bar style="padding: 12px 0 0; border: 0; background: none;"
+          = button_to "この本文を採用する", adopt_generation_run_dashboard_columns_path(run: @run.id), method: :post, class: "btn btn-primary", data: { confirm: "この本文を記事に保存しますか？今の本文は「差し替え前の本文」として残ります。" }
+    - if @run.message.present?
       .image-generation-list-panel
-        h3 = "項目ごとの比較（勝ち#{@run[:win]}・同等#{@run[:even]}・負け#{@run[:lose]}）"
+        h3 = %w[draft review].include?(@run.kind) ? "合格にならなかった理由" : "説明"
+        p = @run.message
+
+    - if info[:pages].present?
+      .image-generation-list-panel
+        h3 比べた上位3記事
+        ol style="padding-left: 20px;"
+          - info[:pages].each do |p|
+            li
+              = link_to p[:title].presence || p[:url], p[:url], target: "_blank", rel: "noopener nofollow"
+              = "（#{p[:chars]}字）"
+
+    - if info[:items].present?
+      .image-generation-list-panel
+        h3 = "項目ごとの比較（勝ち#{info[:win]}・同等#{info[:even]}・負け#{info[:lose]}）"
         .table-wrap
           table.rich-dashboard-table
             thead
@@ -31,54 +39,55 @@ ruby:
                 th width="70" 判定
                 th 理由
             tbody
-              - @run[:items].each do |i|
+              - info[:items].each do |i|
                 tr
                   td = i[:question]
                   td = verdicts[i[:verdict]]
                   td = [i[:reason], (i[:missing] if i[:verdict] == "lose")].compact_blank.join(" ")
-        - if @run[:extras].present?
-          p = "上位3記事に無い内容: #{@run[:extras].join(" / ")}"
+        - if info[:extras].present?
+          p = "上位3記事に無い内容: #{info[:extras].join(" / ")}"
 
-    - if @run[:added_facts].present?
+    - if info[:added_facts].present?
       .image-generation-list-panel
         h3 負けた項目のために追加で調べた事実
         ul style="padding-left: 20px;"
-          - @run[:added_facts].each do |f|
+          - info[:added_facts].each do |f|
             li
               = "#{f[:fact]} "
               = link_to f[:source_title], f[:source_url], target: "_blank", rel: "noopener nofollow"
 
-    .image-generation-list-panel
-      h3 かかった費用の内訳（目安）
-      .table-wrap
-        table.rich-dashboard-table
-          thead
-            tr
-              th モデル
-              th 呼び出し
-              th 入力トークン
-              th 出力トークン
-              th Web検索
-          tbody
-            - Array(@run[:usage]).each do |u|
-              tr
-                td = u[:model]
-                td = "#{u[:calls]}回"
-                td = number_with_delimiter(u[:input])
-                td = number_with_delimiter(u[:output])
-                td = "#{u[:searches]}回"
-
-    - if @run[:body].present?
+    - if info[:usage].present?
       .image-generation-list-panel
-        h3 = "できた本文（#{number_with_delimiter(@run[:chars])}字）"
-        div style="white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8;" = @run[:body]
+        h3 かかった費用の内訳（目安）
+        .table-wrap
+          table.rich-dashboard-table
+            thead
+              tr
+                th モデル
+                th 呼び出し
+                th 入力トークン
+                th 出力トークン
+                th Web検索
+            tbody
+              - Array(info[:usage]).each do |u|
+                tr
+                  td = u[:model]
+                  td = "#{u[:calls]}回"
+                  td = number_with_delimiter(u[:input])
+                  td = number_with_delimiter(u[:output])
+                  td = "#{u[:searches]}回"
+
+    - if @run.body.present?
+      .image-generation-list-panel
+        h3 = "できた本文（#{number_with_delimiter(info[:chars])}字）"
+        div style="white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8;" = @run.body
 
     .dashboard-back-link
       = link_to "生成の記録の一覧へ戻る", generation_runs_dashboard_columns_path
   - else
     .dashboard-page-header
       h1 生成の記録
-      p.dashboard-page-subtitle 記事を1本作るごとの費用と、上位3記事との比較の結果です。保存しなかった記事の本文も90日間読めます。
+      p.dashboard-page-subtitle 記事を1本作るごとの費用と、上位3記事との比較の結果です。できた本文は、合格しなかった場合もすべて残ります。
     .image-generation-list-panel
       - if @runs.present?
         .table-wrap
@@ -92,14 +101,16 @@ ruby:
                 th 費用
                 th 日時
             tbody
-              - @runs.each do |r|
+              - @runs.each do |run|
+                - r = run.info
                 tr
-                  td = link_to r[:title], generation_runs_dashboard_columns_path(run: r[:id]), class: "article-link"
-                  td = r[:result]
+                  td = link_to run.title, generation_runs_dashboard_columns_path(run: run.id), class: "article-link"
+                  td = run.kind_label
                   td = r[:lose].nil? ? "—" : "#{r[:win]}・#{r[:even]}・#{r[:lose]}"
                   td = r[:chars] ? number_with_delimiter(r[:chars]) : "—"
                   td = cost.call(r)
-                  td.date-text = Time.zone.parse(r[:started_at]).strftime("%Y/%m/%d %H:%M")
+                  td.date-text = run.created_at.strftime("%Y/%m/%d %H:%M")
+        .pagination-nav = paginate @runs
       - else
         p.image-generation-empty まだ記録はありません。
     .dashboard-back-link

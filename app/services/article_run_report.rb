@@ -3,9 +3,8 @@
 # 記事を1本作るごとの記録（かかった費用・比べた上位記事・比較の結果・できた本文）。
 # 基準に届かず保存しなかった記事も、本文を捨てずにここへ残す。公開中の本文には影響しない
 class ArticleRunReport
-  INDEX_KEY = "article_run_report:index:v1"
-  LIMIT = 50
-  KEEP = 90.days
+  # 記録の保存先が無いときは、費用をかける前に止める
+  class NotReadyError < StandardError; end
 
   # 100万トークンあたりの米ドル（OpenAIの公開料金。2027年1月1日時点）[入力, 保存済みの入力, 出力]
   PRICES = {
@@ -24,30 +23,18 @@ class ArticleRunReport
       Thread.current[:article_run_report] = report
     end
 
-    def entries
-      Array(Rails.cache.read(INDEX_KEY))
-    end
-
-    def find(run_id)
-      return nil unless run_id.to_s.match?(/\A\d+-\d+\z/)
-
-      Rails.cache.read(cache_key(run_id))
-    end
-
-    def cache_key(run_id)
-      "article_run_report:run:#{run_id}"
-    end
-
     # 生成の前後を囲む。成功しても失敗しても記録を残し、エラーはそのまま上へ渡す
     def track(column)
+      raise NotReadyError, "記録の保存先がまだ作られていません（本番で bin/rails db:migrate が必要です）" unless ArticleRun.ready?
+
       previous = current
       report = new(column)
       self.current = report
-      result = yield
-      report.finish("保存しました")
+      result = yield report
+      report.finish("saved") if report.kind.nil?
       result
     rescue StandardError => e
-      report&.finish("保存していません", "#{e.message}".truncate(1_000))
+      report&.finish("stopped", e.message.to_s.truncate(1_000)) if report&.kind.nil?
       raise
     ensure
       self.current = previous
@@ -55,8 +42,8 @@ class ArticleRunReport
     end
   end
 
-  attr_reader :usage
-  attr_accessor :pages, :comparison, :body, :added_facts
+  attr_reader :usage, :kind
+  attr_accessor :pages, :comparison, :body, :added_facts, :evaluation, :save_args
 
   def initialize(column)
     @column = column
@@ -65,7 +52,6 @@ class ArticleRunReport
     @lock = Mutex.new
     @pages = []
     @added_facts = []
-    @result = "途中で止まりました"
   end
 
   # AIの応答に付いてくる使用量を足す（OpenAIの2つの形式・Gemini・Claudeの形式に対応）
@@ -99,28 +85,26 @@ class ArticleRunReport
     end.round(4)
   end
 
-  def finish(result, message = nil)
-    @result = result
+  def finish(kind, message = nil)
+    @kind = kind
     @message = message
   end
 
   def store
-    id = "#{@column.id}-#{(@started_at.to_f * 1000).to_i}"
-    summary = {
-      id: id, column_id: @column.id, title: @column.title, code: @column.try(:code), result: @result, message: @message,
-      started_at: @started_at.iso8601, seconds: (Time.current - @started_at).round, cost_usd: cost_usd,
-      win: comparison&.dig(:win), even: comparison&.dig(:even), lose: comparison&.dig(:lose),
-      chars: body.present? ? SeoArticlePipeline.article_text(body).gsub(/\s+/, "").length : nil
-    }
-    detail = summary.merge(
-      usage: @usage.map { |model, u| u.merge(model: model) },
-      pages: Array(pages).map { |p| p.slice(:rank, :title, :url, :chars) },
-      items: Array(comparison&.dig(:items)).map { |i| i.slice(:id, :question, :verdict, :reason, :missing) },
-      extras: Array(comparison&.dig(:extras)), added_facts: added_facts, body: body
+    ArticleRun.create!(
+      column_id: @column.id, title: @column.title, kind: @kind || "stopped", message: @message, body: body, created_at: @started_at,
+      report: {
+        seconds: (Time.current - @started_at).round, cost_usd: cost_usd,
+        win: comparison&.dig(:win), even: comparison&.dig(:even), lose: comparison&.dig(:lose),
+        chars: ArticleRun.count_chars(body),
+        description: save_args&.dig(:brief, "description").to_s.strip.presence,
+        usage: @usage.map { |model, u| u.merge(model: model) },
+        pages: Array(pages).map { |p| p.slice(:rank, :title, :url, :chars) },
+        items: Array(comparison&.dig(:items)).map { |i| i.slice(:id, :question, :verdict, :reason, :missing) },
+        extras: Array(comparison&.dig(:extras)), added_facts: added_facts
+      }
     )
-    Rails.cache.write(self.class.cache_key(id), detail, expires_in: KEEP)
-    Rails.cache.write(INDEX_KEY, ([summary] + self.class.entries).first(LIMIT), expires_in: KEEP)
   rescue StandardError => e
-    Rails.logger.warn("[ArticleRunReport] #{e.class}: #{e.message}")
+    Rails.logger.error("[ArticleRunReport] #{e.class}: #{e.message}")
   end
 end

@@ -60,6 +60,7 @@ Rails.application.routes.draw do
         get :image_generation
         get :generation_status
         get :generation_runs
+        post :adopt_generation_run
         get :sidebar_badges
         post :bulk_generate_images
         get :check_bulk_image_count

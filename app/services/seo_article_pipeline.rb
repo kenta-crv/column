@@ -37,7 +37,7 @@ class SeoArticlePipeline
     def initialize(score, feedback)
       @score = score
       @feedback = feedback
-      super("基準に届かないため、本文を保存しませんでした（採点#{score}点。#{feedback}）")
+      super("基準に届いていません（採点#{score}点。#{feedback}）")
     end
   end
 
@@ -143,7 +143,35 @@ class SeoArticlePipeline
     # ==========================================================
     # strict: true は既存記事の書き直し用。厳格な採点で基準点（ARTICLE_STRICT_MIN_SCORE）に届かなければ保存しない
     def generate!(column, strict: false)
-      ArticleRunReport.track(column) { generate_article!(column, strict: strict) }
+      ArticleRunReport.track(column) do |report|
+        generate_article!(column, strict: strict)
+      rescue GenerationCancelledError, GenerateColumnBodyJob::StopRequested
+        raise
+      rescue StandardError => e
+        raise if report.body.blank? || GptGenerationLocale.failed_output?(report.body)
+
+        keep_unfinished!(column, report, e)
+      end
+    end
+
+    # 基準に届かなかった記事、書き上げた後にエラーが出た記事も、必ず保存する。
+    #   本文がまだ無い記事: 記事に保存し、「要確認」を付ける（公開はされない）
+    #   すでに本文がある記事: 今の本文はそのままにし、差し替え案として残す（管理画面で採用できる）
+    def keep_unfinished!(column, report, error)
+      message = error.message.to_s.truncate(1_000)
+      if column.generated_body?
+        report.finish("draft", message)
+        raise error
+      end
+
+      evaluation = report.evaluation&.deep_dup || { overall_score: 0.0, metrics: {} }
+      evaluation[:metrics][:needs_check] = true
+      evaluation[:metrics][:competition] = report.comparison if report.comparison
+      evaluation[:metrics][:feedback] = "要確認: #{message}"
+      args = report.save_args
+      save!(column, args[:type], args[:genre], args[:brief], report.body, evaluation)
+      report.finish("review", message)
+      true
     end
 
     def generate_article!(column, strict: false)
@@ -185,6 +213,10 @@ class SeoArticlePipeline
       prompt = writing_prompt(column, type, brief, research, lang, insights, related)
       raw = write_article(column, prompt)
       raise ColumnBodyGenerator::EmptyOutputError, "本文の生成に失敗しました（#{last_error}）" if raw.blank?
+
+      # ここから先で何が起きても、書き上げた本文を残せるようにしておく
+      ArticleRunReport.current&.save_args = { type: type, genre: genre, brief: brief }
+      note_run(finalize_body(raw, research, type, lang, brief), nil)
 
       # 上位3記事と比べ、負けている項目を加筆する
       raw, comparison = beat_top_pages(column, raw, research, insights, type, lang, brief, genre: genre)
@@ -240,8 +272,9 @@ class SeoArticlePipeline
           best = { body: body, raw: again, evaluation: evaluation, score: evaluation&.dig(:overall_score).to_f }
         end
       end
+      ArticleRunReport.current&.evaluation = best[:evaluation]
       note_run(body, comparison)
-      # 上位3記事に負けている項目が残る記事、採点が基準点に届かない記事は、新しい記事でも書き直しでも保存しない
+      # 上位3記事に負けている項目が残る記事、採点が基準点に届かない記事は、合格にしない（本文は keep_unfinished! で必ず残す）
       unless comparison && comparison[:passed]
         raise QualityGateError.new(best[:score], comparison_failure(comparison))
       end
@@ -252,6 +285,7 @@ class SeoArticlePipeline
       best[:evaluation][:metrics][:feedback] = "#{comparison_summary(comparison)}。#{best[:evaluation][:metrics][:feedback]}"
       Rails.logger.info("[SeoArticlePipeline] previous_body_chars=#{column.body.to_s.length} column_id=#{column.id}") if strict
       BulkRewriteLog.keep_previous_body(column) if strict
+      ArticleRun.backup!(column, "新しい本文に差し替える前の本文です") if column.generated_body?
 
       ensure_not_cancelled!(column)
       save!(column, type, genre, brief, body, best[:evaluation])
@@ -278,7 +312,8 @@ class SeoArticlePipeline
         better = best.nil? || [comparison[:lose], -comparison[:win]].<=>([best[1][:lose], -best[1][:win]]).negative?
         best = [raw, comparison] if better
         note_run(body, comparison) if better
-        break if comparison[:passed] || round == max_strengthen_rounds
+        # 加筆しても負けが減らないときは、費用だけがかかるのでそこで止める
+        break if comparison[:passed] || round == max_strengthen_rounds || (round.positive? && !better)
 
         ensure_not_cancelled!(column)
         losses = best[1][:items].select { |i| i[:verdict] == "lose" && searched.exclude?(i[:id]) }

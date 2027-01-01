@@ -5,7 +5,7 @@ class Dashboard::ColumnsController < ApplicationController
   IMAGE_GENERATION_PER_PAGE_OPTIONS = [30, 50, 100].freeze
 
   before_action :authenticate_admin_or_client!
-  before_action :require_admin!, only: [:management, :trial_progress, :generation_runs]
+  before_action :require_admin!, only: [:management, :trial_progress, :generation_runs, :adopt_generation_run]
   before_action :enforce_client_genre_param!, only: [:index, :export]
   before_action :assign_dashboard_genre_options, only: [:index, :image_generation]
 
@@ -126,8 +126,20 @@ class Dashboard::ColumnsController < ApplicationController
 
   # 記事を作るごとの記録（費用・上位記事との比較・保存しなかった本文）
   def generation_runs
-    @run = ArticleRunReport.find(params[:run]) if params[:run].present?
-    @runs = ArticleRunReport.entries unless @run
+    return @run = ArticleRun.find(params[:run]) if params[:run].present?
+
+    @runs = ArticleRun.recent.page(params[:page]).per(50)
+  end
+
+  # 差し替え案・差し替え前の本文を、記事の本文にする
+  def adopt_generation_run
+    run = ArticleRun.find(params[:run])
+    if run.adoptable?
+      run.adopt!
+      redirect_to generation_runs_dashboard_columns_path(run: run.id), notice: "この本文を記事に保存しました。前の本文も「差し替え前の本文」として残しています。"
+    else
+      redirect_to generation_runs_dashboard_columns_path(run: run.id), alert: "この記録は採用できません。"
+    end
   end
 
   # サイドバーバッジ用。レイアウト同期COUNTを避け、描画後に取得する
