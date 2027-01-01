@@ -56,7 +56,7 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
       chat = ->(c) { { "choices" => [{ "message" => { "content" => c.is_a?(String) ? c : c.to_json } }], "usage" => usage } }
       case stage
       when :questions
-        chat.call("questions" => (1..4).map { |i| { "question" => "疑問#{i}", "best" => "手順を示す", "need" => "公式の料金", "pages" => [1, 2], "core" => i == 1 } } + [{ "question" => "細かい疑問", "best" => "少し触れる", "pages" => [3] }])
+        chat.call("questions" => (1..4).map { |i| { "question" => "疑問#{i}#{"：費用はいくらか" if i == 1}", "best" => "手順を示す", "need" => "公式の料金", "pages" => [1, 2], "core" => i == 1 } } + [{ "question" => "細かい疑問", "best" => "少し触れる", "pages" => [3] }])
       when :facts
         { "usage" => usage, "output" => [
           { "type" => "web_search_call", "action" => { "type" => "search", "sources" => [{ "url" => "https://a.example/price" }] } },
@@ -318,6 +318,27 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     _column, error, _calls, run = run_article(problems: notes)
     assert_nil error
     assert_equal "saved", run.kind
+  end
+
+  test "題名で約束した疑問を必ず必須にし、無ければ足す" do
+    rows = [{ "question" => "手法の種類は？", "pages" => [1, 2, 3] }, { "question" => "手法ごとの費用感はどのくらい違うか？", "pages" => [1], "core" => false, "need" => "" }]
+    marked = P.mark_title_questions(rows, "BtoBの新規開拓営業の方法｜手法別の費用と選び方")
+    cost = marked.find { |r| r["question"].include?("費用感") }
+    assert_equal true, cost["core"]
+    assert_match(/料金/, cost["need"])
+    assert_includes marked.last["question"], "手法別の費用と選び方"
+    assert_equal true, marked.last["core"]
+    assert_equal rows.size, P.mark_title_questions(rows, "営業代行とは").size
+  end
+
+  test "自社のプランだけを並べた表を問題にし、「\\n」の文字を改行に直す" do
+    own = ["Okuriteは月額49,800円。", "Ri-Plusは初期費用50,000円、月額198,000円。"]
+    bad = "| 選択肢 | 料金 |\n|---|---|\n| フォーム中心 | 月額49,800円 |\n| 架電込み | 初期費用50,000円、月額198,000円 |"
+    assert_equal 1, P.own_only_table(bad, own).size
+    assert_empty P.own_only_table(bad.sub("49,800円", "30,000円"), own)
+    text, = P.clean_article("## 章\n\n次のように確認します。\\n例：「いつですか」", { facts: [] }, [], Column.new(title: "費用"))
+    refute_includes text, "\\n"
+    assert_includes text, "例：「いつですか」"
   end
 
   test "直した章が空で返ってきたら、もう1回書き直させる" do

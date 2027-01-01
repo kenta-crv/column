@@ -202,6 +202,30 @@ module SeoArticleFlow
   # ----------------------------------------------------------
   # 2. 読者の疑問の表（上位記事の全文を読ませるのはここだけ）
   # ----------------------------------------------------------
+  # 題名で約束していること（費用・選び方など）。AIの判断に任せず、答える疑問を必ず「必須」にする
+  TITLE_ASPECTS = {
+    "費用" => /費用|料金|相場|単価|価格|コスト|いくら/, "違い" => /違い|違う|比較|どちら/, "選び方" => /選び方|選ぶ|選べ|基準|使い分け|向いて/,
+    "方法" => /方法|手法|やり方|手順|進め方|種類/, "期間" => /期間|納期|日数|いつ|どれくらいで/, "注意点" => /注意|失敗|リスク|気をつけ/, "効果" => /効果|成果|メリット/
+  }.freeze
+
+  def mark_title_questions(rows, title)
+    rows = rows.map(&:dup)
+    TITLE_ASPECTS.each do |name, words|
+      next unless title.match?(words)
+
+      found = rows.select { |r| r["question"].to_s.match?(words) }
+      if found.any?
+        found.max_by { |r| [r["core"] == true ? 1 : 0, r["pages"].size] }["core"] = true
+      else
+        part = title.split(/[｜|：:？?！!]/).find { |t| t.match?(words) }.to_s.strip
+        rows << { "question" => "「#{part}」について、#{name}は具体的にどうなるか？", "best" => "", "need" => "#{part}が分かる公式の料金・条件・公開記録", "pages" => [], "core" => true }
+      end
+    end
+    # 費用を約束する題名では、金額の材料を必ず集める
+    rows.each { |r| r["need"] = "公式サイトの料金（3〜5件。題名で比べるものごとに1件以上）" if r["core"] == true && r["need"].blank? && r["question"].match?(TITLE_ASPECTS["費用"]) }
+    rows
+  end
+
   def read_questions(column, pages)
     current = column.generated_body? ? article_text(column.body) : nil
     prompt = <<~PROMPT
@@ -215,7 +239,7 @@ module SeoArticleFlow
       - 1行は、読者の1つの疑問にする。意味の近い疑問は1つにまとめ、全部で8〜16行にする
       - best には、一番詳しい記事が何をどこまで書いているかを具体的に書く（手順の数、例、比べている項目、判断基準、示している数字の種類）
       - need には、上位記事より良い答えを書くために調べるべき材料を書く（例: 「成果報酬型3〜5社の公式の1件単価と、1件の条件」）。調べる必要が無ければ空にする
-      - core は、タイトルの疑問そのものなら true
+      - core は、タイトルの疑問そのものなら true。タイトルに「費用」「選び方」「違い」などの語があれば、それに答える疑問も true
       - 記事を出している会社の宣伝・問い合わせへの誘導は入れない
       - 罰則・違法性だけの行は作らない。守るための手順があれば、その手順を1行にする
       #{"- 最後に付けた【今公開している記事】も同じように読む。この記事にある役立つ内容（計算例・文例・手順など）も行にし、pages に 0 を入れる。差し替えで内容が減らないようにするため" if current}
@@ -231,6 +255,7 @@ module SeoArticleFlow
     return nil if rows.size < 4
 
     rows = rows.first(16).map { |r| r.merge("pages" => Array(r["pages"]).map(&:to_i).uniq) }
+    rows = mark_title_questions(rows, column.title.to_s)
     ranked = rows.each_with_index.sort_by { |r, i| [r["core"] == true ? 0 : 1, -r["pages"].size, i] }.map(&:first)
     must = ranked.select { |r| r["core"] == true || r["pages"].size >= 2 || r["pages"].include?(0) }.first(MUST_MAX)
     must = ranked.first(6) if must.size < 4
@@ -424,7 +449,7 @@ module SeoArticleFlow
       - 費用・件数・期間・割合を聞いている疑問の wins は、必ず計算か境目にする。「総額で比べる」「条件による」だけの答えは wins ではない
       - 2つを比べる記事では、同じ条件で計算し、どちらが有利かを言い切る
       - 事実が足りない疑問は「何によって変わるか」「どう確かめるか」で答える形にする
-      - 表（table）は記事全体で1つだけ。一番比べて分かりやすくなる章に使う。ほかは text / checklist / steps
+      - 表（table）は記事全体で1つだけ。タイトルで比べると約束したもの（手法・料金の形・会社の種類など）を並べる章に使う。運営者のプランだけを並べた表は作らない。ほかは text / checklist / steps
       - 罰則・違法性を中心にした章を作らない。会社の宣伝だけの章を作らない
       - 運営者だけが持つ情報は、読者の選び方に役立つ1つの章に割り当て、できること・料金・向かない場合を事実として書く。同業他社の会社名は見出しにも本文にも出さない
       - 見出しは30字まで。検索語句を空白で区切った形のまま入れず、自然な日本語にする
@@ -492,7 +517,7 @@ module SeoArticleFlow
 
   def clean_article(raw, research, insights, column)
     removed = []
-    text = dedupe_paragraphs(raw.to_s.strip)
+    text = dedupe_paragraphs(raw.to_s.gsub(/(?:\\n)+/, "\n\n").strip) # 「\n」という文字がそのまま出るのを防ぐ
     text = single_table(text, removed)
     text = drop_bad_sentences(text, known_numbers(research, insights, column), removed)
     text = drop_empty_headings(text)
@@ -501,6 +526,17 @@ module SeoArticleFlow
 
   # 「次の式で計算します。」のように、続きがあるはずなのに無い段落を見つける
   DANGLING = /(?:次|以下|下)の(?:式|計算式|表|文|文例|例|手順|項目|条件|点|とおり|通り)[^。\n]{0,30}(?:。|：|:)?\z/
+
+  # 表の行の金額が、ほとんど自社のプランの金額だけなら、読者の比較にならない
+  def own_only_table(text, insights)
+    rows = text.to_s.lines.grep(/\A\s*\|/).reject { |l| l.match?(/\A\s*\|[\s:|-]+\|?\s*\z/) }.drop(1)
+    amounts = ->(t) { t.scan(/[0-9０-９][0-9０-９,，]*\s*円/).map { |n| normalize_number(n) } - [normalize_number("0円")] }
+    own = amounts.call(insights.join(" "))
+    priced = rows.select { |l| amounts.call(l).any? }
+    return [] if own.empty? || priced.size < 2 || priced.any? { |l| (amounts.call(l) - own).any? }
+
+    ["表が自社のプランだけの一覧になっている: 「#{rows.first.strip.truncate(60)}」。タイトルで約束した比較の表に替え、自社のプランは文章で短く書く"]
+  end
 
   def unfinished_parts(text)
     blocks = text.split(/\n{2,}/)
@@ -707,6 +743,7 @@ module SeoArticleFlow
     problems << "上位記事に無い役立つ内容が#{comparison[:extras].size}つしかない（#{MIN_EXTRAS}つ以上必要）" if comparison[:extras].size < MIN_EXTRAS
     problems.concat(standard_problems(column, raw, body, comparison))
     problems.concat(wrong_calculations(raw))
+    problems.concat(own_only_table(raw, insights))
     problems.concat(factual)
     score = evaluation[:overall_score].to_f
     problems << "採点が#{score}点（基準は#{strict_min_score.to_i}点）" if score < strict_min_score
@@ -897,6 +934,10 @@ module SeoArticleFlow
       next if quote.length < 8
 
       chapter = chapters.find { |c| squash(c[:text]).include?(quote[0, 30]) }
+      todo[chapter[:index]] << issue if chapter
+    end
+    Array(best["problems"]).grep(/\A表が自社のプランだけ/).each do |issue|
+      chapter = chapters.find { |c| c[:text].match?(/^\s*\|/) }
       todo[chapter[:index]] << issue if chapter
     end
     Array(best["problems"]).grep(/\A計算が合わない/).each do |issue|
