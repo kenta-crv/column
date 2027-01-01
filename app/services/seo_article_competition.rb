@@ -255,7 +255,25 @@ module SeoArticleCompetition
 
   def quoted?(flat, quote)
     q = squash(quote)
-    q.length >= 12 && flat.include?(q)
+    return false if q.length < 12
+
+    flat.include?(q) || gathered_quote?(flat, quote)
+  end
+
+  # 箇条書きを1文にまとめた引用も、区切りごとに見て、文字数の85%以上が本文にそろっていれば根拠とみなす。
+  # 12字以上の区切りが少なくとも1つ、本文で見つかること
+  def gathered_quote?(flat, quote)
+    parts = quote.to_s.split(/[。、：:，,\n]/).map { |t| squash(t) }.reject { |t| t.length < 2 }
+    found = parts.select { |t| flat.include?(t) || (t.length >= 12 && near_text?(flat, t)) }
+    found.any? { |t| t.length >= 12 } && found.sum(&:length) >= parts.sum(&:length) * 0.85
+  end
+
+  # 言い回しだけが少し違う文が、本文の1か所にあるか
+  def near_text?(flat, text)
+    pairs = ->(t) { t.each_char.each_cons(2).map(&:join).uniq }
+    wanted = pairs.call(text)
+    size = text.length * 2
+    (0..[flat.length - size, 0].max).step(10).any? { |i| (wanted & pairs.call(flat[i, size])).size >= wanted.size * 0.85 }
   end
 
   # 判定は採点と同じモデルを使う

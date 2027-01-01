@@ -530,7 +530,8 @@ module SeoArticleFlow
     groups = blocks.slice_when { |_, b| b.start_with?("#") }.to_a
     groups.flat_map do |group|
       example = group.join("\n").match?(CALCULATION)
-      group.filter_map do |block|
+      before = removed.size
+      kept_blocks = group.filter_map do |block|
         next block if block.start_with?("#", "|", ">", "```")
 
         block.lines.filter_map do |line|
@@ -544,6 +545,12 @@ module SeoArticleFlow
           kept.empty? ? nil : "#{prefix}#{kept.join}".rstrip
         end.join("\n").presence
       end
+      question = group.first.to_s.match?(/\A### .+[？?]\z/)
+      if question && removed.size > before && kept_blocks.drop(1).join.length < group.drop(1).join.length / 2
+        removed << "本文と同じ内容の質問: #{group.first}"
+        next []
+      end
+      kept_blocks
     end.join("\n\n")
   end
 
@@ -681,7 +688,33 @@ module SeoArticleFlow
   # ----------------------------------------------------------
   def fix_article(column, best, type, brief, research, insights, questions, related)
     text = rewrite_chapters(column, best, brief, research, insights, questions)
-    text && check_article(column, text, type, brief, research, insights, questions, related, runs: 1)
+    return nil if text.nil?
+
+    fixed = check_article(column, text, type, brief, research, insights, questions, related, runs: 1)
+    fixed && keep_strict_verdicts(fixed, best)
+  end
+
+  # 直した後の判定は1回だけなので甘くなりやすい。根拠の文が直す前から変わっていない疑問は、前の厳しいほうの判定を使う
+  def keep_strict_verdicts(fixed, best)
+    order = { "lose" => 0, "even" => 1, "win" => 2 }
+    before = best["comparison"].deep_symbolize_keys[:items].index_by { |i| i[:id] }
+    old_text = squash(article_text(best["body"]))
+    comparison = fixed["comparison"].deep_symbolize_keys
+    changed = false
+    comparison[:items].each do |i|
+      old = before[i[:id]]
+      next if old.nil? || order[old[:verdict]] >= order[i[:verdict]] || !quoted?(old_text, i[:quote])
+
+      i.merge!(verdict: old[:verdict], reason: old[:reason], missing: old[:missing])
+      changed = true
+    end
+    return fixed unless changed
+
+    must = comparison[:items].select { |i| i[:must] }
+    { win: "win", even: "even", lose: "lose" }.each { |k, v| comparison[k] = must.count { |i| i[:verdict] == v } }
+    others = fixed["problems"].reject { |t| t.match?(/への答えが足りない（|\A上位記事に勝っている疑問が/) }
+    problems = comparison_problems(comparison) + others
+    fixed.merge("comparison" => comparison, "problems" => problems, "passed" => problems.empty?)
   end
 
   def rewrite_chapters(column, best, brief, research, insights, questions)

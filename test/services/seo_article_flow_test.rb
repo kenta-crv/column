@@ -176,6 +176,31 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     assert_includes column.body, ANSWERS["Q1"]
   end
 
+  test "直していない箇所の評価は、直した後の1回の判定だけでは上がらない" do
+    item = ->(id, v, q) { { id: id, question: id, must: true, verdict: v, quote: q, best: "", reason: "", missing: "" } }
+    best = { "body" => "#{ANSWERS["Q1"]}\n\n#{ANSWERS["Q2"]}", "comparison" => { items: [item.("Q1", "even", ANSWERS["Q1"]), item.("Q2", "even", ANSWERS["Q2"])], win: 0, even: 2, lose: 0 } }
+    fixed = { "problems" => [], "passed" => true, "comparison" => { items: [item.("Q1", "win", ANSWERS["Q1"]), item.("Q2", "win", ANSWERS["Q3"])], win: 2, even: 0, lose: 0 } }
+    result = P.keep_strict_verdicts(fixed, best)
+    assert_equal %w[even win], result["comparison"][:items].map { |i| i[:verdict] }
+    assert_equal 1, result["comparison"][:win]
+    assert result["passed"]
+  end
+
+  test "くり返しを消して答えが途中で切れる質問は、質問ごと消す" do
+    raw = "## 章\n\n受注が伸びないときは、先に失注の中身を見ます。価格、商材の適合、決裁者不在、提案内容が原因なら、商談の設計や提案の内容を見直します。\n\n## よくある質問\n\n### 受注率が低い場合も任せますか？\n\n理由を分類します。価格、商材の適合、決裁者不在、提案内容が原因なら、商談の設計や提案の内容を見直します。\n\n### 短期でも頼めますか？\n\n会社によって違うため、先に聞きます。"
+    text, = P.clean_article(raw, { facts: [], market_notes: "" }, [], Column.new(title: "費用"))
+    refute_includes text, "受注率が低い場合も"
+    assert_includes text, "短期でも頼めますか？"
+  end
+
+  test "箇条書きをまとめた引用は根拠と認め、本文に無い引用は認めない" do
+    body = "### 任せられる業務は8つに分けられる\n\n- 探す：対象にする会社の条件決め\n- 連絡する：最初の電話\n- 聞く：困りごとの確認\n- 育てる：定期的な連絡\n- 渡す：日程調整\n- 記録する：表への入力\n- 直す：話す内容の書き直し\n- 残す：手順書の作成\n\n" + "費用は時間と人数で決まります。契約の前に総額を出して比べてください。" * 30
+    flat = P.squash(body)
+    assert P.quoted?(flat, "任せられる業務は8つに分けられる。探す、連絡する、聞く、育てる、渡す、記録する、直す、残す。")
+    refute P.quoted?(flat, "稼働開始までの期間は会社ごとに異なり、最短で2週間から1か月ほどかかります。")
+    refute P.quoted?(flat, "成果報酬型はアポイント1件の単価が高く、件数が増えると固定報酬型より高くなります。")
+  end
+
   test "続きが抜けた文を見つける" do
     assert_equal 1, P.unfinished_parts("## a\n\n1. 期間を決めます。\n2. 次の式で総費用を計算します。\n3. 件数で割ります。").size
     assert_empty P.unfinished_parts("## a\n\n1. 期間を決めます。\n2. 次の式で総費用を計算します。\n   **総費用＝初期費用＋月額**\n3. 件数で割ります。")

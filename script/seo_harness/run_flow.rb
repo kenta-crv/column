@@ -75,9 +75,12 @@ class << SeoArticlePipeline
 end
 col = Column.new(id: nil, title: ENV.fetch("TITLE"), keyword: ENV.fetch("KEYWORD"), article_type: ENV.fetch("TYPE", "child"))
 begin
-  SeoArticlePipeline.generate!(col)
-  File.write("#{DIR}/body.md", col.saved[:body])
-  puts "保存しました 点数=#{col.saved[:quality_score]}"
+  exit_early = ENV["JUDGE_ONLY"]
+  unless exit_early
+    SeoArticlePipeline.generate!(col)
+    File.write("#{DIR}/body.md", col.saved[:body])
+    puts "保存しました 点数=#{col.saved[:quality_score]}"
+  end
 rescue StandardError => e
   puts "#{e.class}: #{e.message}"; puts e.backtrace.first(6)
 end
