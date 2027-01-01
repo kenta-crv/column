@@ -27,7 +27,7 @@ class ArticleRun < ApplicationRecord
   scope :waiting, -> { where(kind: "draft", adopted_at: nil) }
   # 記事ごとの一番新しい記録のうち、不合格のままのもの
   scope :needs_work, lambda {
-    latest = where.not(kind: %w[backup stopped]).group(:column_id).select("MAX(id)")
+    latest = unscoped.where.not(kind: %w[backup stopped]).group(:column_id).select("MAX(id)")
     where(id: latest, kind: %w[draft review], adopted_at: nil)
   }
 

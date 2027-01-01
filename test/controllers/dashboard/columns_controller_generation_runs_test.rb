@@ -55,4 +55,12 @@ class Dashboard::ColumnsControllerGenerationRunsTest < ActionDispatch::Integrati
     get generation_runs_dashboard_columns_path(run: @run_id)
     assert_response :redirect
   end
+
+  test "要改善の絞り込みは、一覧の並べ替えを持ち込まない（本番のPostgreSQLではエラーになる）" do
+    assert_no_match(/GROUP BY[^)]*ORDER BY/, ArticleRun.recent.needs_work.to_sql)
+    sign_in Admin.create!(email: "admin-runs-#{SecureRandom.hex(4)}@example.com", password: "password123")
+    get generation_runs_dashboard_columns_path(filter: "needs_work")
+    assert_response :success
+    assert_includes response.body, "営業代行の費用"
+  end
 end
