@@ -14,7 +14,9 @@ module SeoArticleFlow
 
   PAGES = 3
   MAX_RANK = 20
-  OWN_ABSENCE = /(?:明記|記載|掲載|公開|記述)(?:が|は)?(?:されて)?(?:い)?(?:ない|ありません|いません|ません)|未掲載|未記載|非公開/.freeze # 「書かれていない」は自社の事実にしない
+  OWN_ABSENCE = /(?:明記|記載|掲載|公開|記述)(?:が|は)?(?:されて)?(?:い)?(?:ない|ありません|いません|ません|おらず)|未掲載|未記載|非公開/.freeze # 「書かれていない」は自社の事実にしない
+  # 本文に残してはいけない「ページに書かれていない」という文。「料金が公開されていない場合は」のような助言は残す
+  ABSENCE_SENTENCE = /(?:明記|記載|掲載|公開)されて(?:いません|おりません|おらず|いないため|いないので)/.freeze
   MIN_ARTICLE_CHARS = 2_000   # これより短いページは、記事ではない（会社の料金ページなど）とみなす
   PAGE_TEXT_LIMIT = 40_000   # 上位記事は途中で切らず、最後まで渡す
   MUST_MAX = 10
@@ -23,6 +25,8 @@ module SeoArticleFlow
   KEEP_LENGTH = 0.7           # 今の記事よりこれ以上短くなる差し替えは合格にしない
   FIX_COST_USD = 0.09
   CHECK_COST_USD = 0.13
+  REWRITE_COST_USD = 0.06
+  RECHECK_SHARE = 0.7         # 直した後の点検は1回だけなので、最初の点検（2回）より安い
   SERPER_URL = "https://google.serper.dev/search"
   SKIP_PATHS = %r{/(?:service|services|product|products|price|pricing|plan|plans|lp|contact|company)(?:/|\z)}i # 記事ではなく、会社のサービス・料金の案内ページ
   PUBLIC_HOSTS = /\.(?:go|lg|or|ac)\.jp\z|\.gov\z|\.edu\z/
@@ -67,9 +71,12 @@ module SeoArticleFlow
       raw = rewritten["raw"] if rewritten.present?
     end
 
+    before_check = report.cost_usd.to_f
     best = flow_stage(column, report, "checked") { check_article(column, raw, type, brief, research, insights, questions, related) }
     note_flow(report, best)
-    if !best["passed"] && affordable?(report, FIX_COST_USD)
+    # 直しの費用は、この記事で実際にかかった点検の費用から見積もる（長い記事ほど高くなるため）
+    fix_cost = [FIX_COST_USD, REWRITE_COST_USD + (report.cost_usd.to_f - before_check) * RECHECK_SHARE].max
+    if !best["passed"] && affordable?(report, fix_cost)
       fixed = flow_stage(column, report, "fixed", optional: true) { fix_article(column, best, type, brief, research, insights, questions, related) }
       best = fixed if fixed.present? && better_version?(fixed, best)
       note_flow(report, best)
@@ -280,13 +287,20 @@ module SeoArticleFlow
 
       #{text}
     PROMPT
-    data = flow_json(prompt, max: 4_000, effort: "low")
-    return nil unless data.is_a?(Hash)
-
     digits = ->(t) { t.to_s.tr("０-９", "0-9").delete(",，").scan(/\d+/) }
     known = digits.call(text)
-    { "list" => Array(data["facts"]).map(&:to_s).map(&:strip).reject(&:empty?).select { |f| (digits.call(f) - known).empty? }
-                                 .reject { |f| f.match?(OWN_ABSENCE) }.first(8) }
+    priced = text.match?(/[0-9０-９]\s*円/)
+    list = nil
+    # 料金が載っているページなのに料金が1つも取れなかったときは、もう1回だけ取り出す
+    2.times do
+      data = flow_json(prompt, max: 4_000, effort: "low")
+      return nil unless data.is_a?(Hash)
+
+      list = Array(data["facts"]).map(&:to_s).map(&:strip).reject(&:empty?).select { |f| (digits.call(f) - known).empty? }
+                                 .reject { |f| f.match?(OWN_ABSENCE) }.first(8)
+      break if !priced || list.any? { |f| f.match?(/[0-9０-９]\s*円/) }
+    end
+    { "list" => list }
   end
 
   def own_service_pages(column, genre)
@@ -563,7 +577,7 @@ module SeoArticleFlow
   end
 
   def bad_sentence(sentence, known, example, seen)
-    return "読者に関係のない言い訳" if sentence.match?(EXCUSES)
+    return "読者に関係のない言い訳" if sentence.match?(EXCUSES) || sentence.match?(ABSENCE_SENTENCE)
     return "材料に無い金額・割合" if !example && sentence.scan(MONEY).any? { |n| known.exclude?(normalize_number(n)) }
     return "同じ説明のくり返し" if sentence.length >= 25 && seen.any? { |o| o.scan(/[0-9０-９]+/) == sentence.scan(/[0-9０-９]+/) && similarity(o, sentence) >= 0.75 }
 

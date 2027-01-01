@@ -442,4 +442,25 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
       assert_equal reply["facts"].last(2), P.own_information(column, { genre_data: { host: ["okurite.pro"] } })["list"]
     end
   end
+
+  test "料金が1つも取れなかったときだけ、自社の料金をもう1回取り出す" do
+    column = Column.new(title: "営業リストの費用", genre: "app")
+    replies = [{ "facts" => ["Okuriteのスタンダードプランは、リスト制作から送信まで使える。"] }, { "facts" => ["Okuriteのスタンダードプランは、初期費用0円、月額49,800円。"] }]
+    calls = 0
+    with_stubs(fetch_page_outline: ->(url, **_) { { url: url, title: "自社", text: "初期費用\n0円\n月額費用\n49,800円", headings: [] } },
+               flow_json: ->(*_, **_k) { (calls += 1) && (replies.shift || { "facts" => ["Okuriteは月額49,800円。"] }) }, original_insights: ->(*_) { [] }) do
+      assert_equal ["Okuriteのスタンダードプランは、初期費用0円、月額49,800円。"], P.own_information(column, { genre_data: { host: ["okurite.pro"] } })["list"]
+      assert_equal 2, calls
+      P.own_information(column, { genre_data: { host: ["okurite.pro"] } })
+      assert_equal 3, calls
+    end
+  end
+
+  test "「ページに記載されていません」という文は本文から消し、助言は残す" do
+    bad = ["料金と初期費用は、このページには記載されていません。", "1日の送信上限は明記されておらず、一定の時間間隔を空けて送信するとされています。", "料金はページ内に明記されていないため、見積書で確認します。"]
+    good = ["料金が公開されていない場合は、必要件数と工程を伝えて見積もりを依頼します。", "受注を成果に含めるかは、契約内容に明記されている場合だけ判断できます。"]
+    text, = P.clean_article("## 章\n\n#{(bad + good).join("\n\n")}", { facts: [] }, [], Column.new(title: "費用"))
+    bad.each { |t| refute_includes text, t }
+    good.each { |t| assert_includes text, t }
+  end
 end

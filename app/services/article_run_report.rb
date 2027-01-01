@@ -13,6 +13,12 @@ class ArticleRunReport
     "gpt-5.4-nano" => [0.2, 0.02, 1.25]
   }.freeze
   SEARCH_PRICE = 10.0 / 1000 # Web検索1回
+  # 今動いている仕組みの版（起動したときの git の番号）。どの版で作った記事かを記録に残す
+  VERSION = begin
+    `git -c safe.directory=* -C #{Rails.root} log -1 --format=%h 2>/dev/null`.strip.presence || "不明"
+  rescue StandardError
+    "不明"
+  end
 
   class << self
     def current
@@ -135,7 +141,7 @@ class ArticleRunReport
       report: {
         seconds: @run.info[:seconds].to_i + (Time.current - @started_at).round, cost_usd: cost_usd,
         win: comparison&.dig(:win), even: comparison&.dig(:even), lose: comparison&.dig(:lose),
-        chars: ArticleRun.count_chars(body),
+        chars: ArticleRun.count_chars(body), version: VERSION,
         description: save_args&.dig(:brief, "description").to_s.strip.presence,
         usage: usage_rows,
         pages: Array(pages).map { |p| p.slice(:rank, :title, :url, :chars) },

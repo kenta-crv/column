@@ -58,9 +58,19 @@ ruby:
               = "#{f[:fact]} "
               = link_to f[:source_title], f[:source_url], target: "_blank", rel: "noopener nofollow"
 
+    - own = Array(@run.progress.to_h.dig("own", "list"))
+    - if own.present?
+      .image-generation-list-panel
+        h3 記事に使った自社サービスの情報
+        ul style="padding-left: 20px;"
+          - own.each do |text|
+            li = text
+
     - if info[:usage].present?
       .image-generation-list-panel
         h3 かかった費用の内訳（目安）
+        - if info[:version].present?
+          p = "作った仕組みの版：#{info[:version]}"
         .table-wrap
           table.rich-dashboard-table
             thead
@@ -90,6 +100,7 @@ ruby:
     .dashboard-page-header
       h1 生成の記録
       p.dashboard-page-subtitle 記事を1本作るごとの費用と、上位3記事との比較の結果です。できた本文は、合格しなかった場合もすべて残ります。
+      p.dashboard-page-subtitle = "動いている仕組みの版：#{ArticleRunReport::VERSION}"
       p
         - if params[:filter] == "needs_work"
           = link_to "すべての記録を見る", generation_runs_dashboard_columns_path
