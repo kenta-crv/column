@@ -28,6 +28,8 @@ ja:
         language: 記事の言語
         language_ja: 日本語
         language_en: English
+        language_ko: 한국어
+        "language_zh-TW": 繁體中文
         language_hiragana: ひらがな
         language_hint: 本文・タイトル提案・品質評価の生成言語です。画面の表示言語とは別に保存されます。
         language_inherited: 子記事の言語は親記事から引き継がれます。
@@ -192,6 +194,8 @@ en:
         language: Article language
         language_ja: Japanese
         language_en: English
+        language_ko: 한국어
+        "language_zh-TW": 繁體中文
         language_hiragana: Hiragana
         language_hint: Used for body, title suggestions, and quality scoring. Stored separately from the dashboard UI language.
         language_inherited: Child articles inherit language from the parent.

@@ -293,6 +293,8 @@ ja:
         language_hint: ダッシュボードの表示言語を選択します。変更はすぐに反映されます。
         language_ja: 日本語
         language_en: English
+        language_ko: 한국어
+        "language_zh-TW": 繁體中文
         email_title: メールアドレス
         email_label: メールアドレス
         current_password_required: 現在のパスワード（変更時必須）
@@ -346,6 +348,8 @@ ja:
         language_filter: 記事の言語
         language_ja: 日本語
         language_en: English
+        language_ko: 한국어
+        "language_zh-TW": 繁體中文
         language_hiragana: ひらがな
         realtime_title: "\U0001F504 リアルタイム生成状況"
         realtime_generating: 生成中
@@ -1132,6 +1136,8 @@ en:
         language_hint: Choose the dashboard UI language. Changes apply immediately.
         language_ja: 日本語
         language_en: English
+        language_ko: 한국어
+        "language_zh-TW": 繁體中文
         email_title: Email address
         email_label: Email address
         current_password_required: Current password (required to update)
@@ -1185,6 +1191,8 @@ en:
         language_filter: Article language
         language_ja: Japanese
         language_en: English
+        language_ko: 한국어
+        "language_zh-TW": 繁體中文
         language_hiragana: Hiragana
         realtime_title: "\U0001F504 Live generation"
         realtime_generating: Generating

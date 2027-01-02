@@ -31,6 +31,15 @@ require "nokogiri"
 class SeoArticlePipeline
   PRICE_NOTE = "各社の公式サイトで確認した内容です。"
   PRICE_NOTE_EN_HEAD = "*Prices and terms were checked on each company's official website in"
+  # 日本語以外の記事の、決まった見出しと注記（言語ごと）
+  LANG_TEXTS = {
+    en: { references: "References", faq: "Frequently Asked Questions", summary: "Summary" },
+    ko: { references: "참고 자료", faq: "자주 묻는 질문", summary: "요약" },
+    zh: { references: "參考資料", faq: "常見問題", summary: "總結" }
+  }.freeze
+  PRICE_NOTE_KO_TAIL = "기준 각 업체의 공식 웹사이트에서 확인한 내용입니다."
+  PRICE_NOTE_ZH_TAIL = "於各公司官方網站確認的內容。"
+  REFERENCE_HEADINGS = %w[参考資料 References 참고\ 자료 參考資料].freeze
   class GenerationCancelledError < StandardError; end
   # 厳格な採点で基準点に届かなかった（元の本文は変えない）
   class QualityGateError < StandardError
@@ -68,6 +77,8 @@ class SeoArticlePipeline
   class << self
     include SeoArticlePipelineEnPrompts
     include SeoArticleFlowEn
+    include SeoArticleFlowKo
+    include SeoArticleFlowZh
     include SeoArticleCompetition
     include SeoArticleFlow
     def enabled?
@@ -420,7 +431,7 @@ class SeoArticlePipeline
 
     # 執筆時に本文へ書かれた参考資料の一覧は消す（参考資料は出典IDから作り直す）
     def strip_written_references(text)
-      text.sub(/\n(?:\*\*(?:参考資料|References)\*\*|\#{2,3} (?:参考資料|References))[ \t]*\n.*\z/m, "")
+      text.sub(/\n(?:\*\*(?:参考資料|References|참고 자료|參考資料)\*\*|\#{2,3} (?:参考資料|References|참고 자료|參考資料))[ \t]*\n.*\z/m, "")
     end
 
     # 中身が無くなった見出し（修正でよくある質問を全部削った場合など）を消す
@@ -587,11 +598,13 @@ class SeoArticlePipeline
       words = Array(vocab).map { |w| w.to_s.unicode_normalize(:nfkc).downcase }.reject { |w| w.length < 2 }.uniq
       return [] if words.empty?
 
-      plain = body.to_s.sub(/\n## (?:参考資料|References)\n.*\z/m, "").gsub(/\[([^\]]*)\]\([^)]*\)/, "\\1")
+      plain = body.to_s.sub(/\n## (?:参考資料|References|참고 자료|參考資料)\n.*\z/m, "").gsub(/\[([^\]]*)\]\([^)]*\)/, "\\1")
+      # 文章らしさの目印：日本語はひらがな、韓国語は助詞・語尾（韓国語は語を空白で区切るため、助詞の無い語が並ぶものだけを語句の羅列とみなす）
+      particle = flow_lang == :ko ? /(?:[은는이가을를에의로과와도만]|습니다|니다|세요|하고|해서)\z/ : /\p{Hiragana}/
       token = '[^\\s「」『』"、。！？!?.,，:：|#*\\->/（）()［］\\[\\]]{1,15}'
       plain.scan(/(?:^|「|『|")(#{token}(?:[ 　]#{token}){3,})(?=」|』|"|$)/).flatten
            .reject { |s| s.ascii_only? }
-           .select { |s| parts = s.split(/[ 　]/); parts.count { |w| !w.match?(/\p{Hiragana}/) } >= (parts.size * 0.75) }
+           .select { |s| parts = s.split(/[ 　]/); parts.count { |w| !w.match?(particle) } >= (parts.size * 0.75) }
            .select { |s| s.split(/[ 　]/).count { |w| words.include?(w.unicode_normalize(:nfkc).downcase) } >= 2 }
            .uniq.first(5)
     end
@@ -621,7 +634,7 @@ class SeoArticlePipeline
       body.to_s.lines.count { |l| l.include?("|") && l.include?("-") && l.strip.match?(/\A\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\z/) }
     end
 
-    def apply_mechanical_checks(evaluation, body, tag_words, vocab: [])
+    def apply_mechanical_checks(evaluation, body, tag_words, vocab: [], allowed: [])
       return evaluation if evaluation.nil?
 
       issues = []
@@ -638,9 +651,17 @@ class SeoArticlePipeline
         repeated = repeated_list_openers(main)
         issues << "箇条書きの項目が同じ語で続けて始まっている（#{repeated.join(" / ")}）。項目ごとに書き出しを変える" if repeated.any?
       end
+      if %i[ko zh].include?(flow_lang)
+        # 韓国語・繁体字の記事に、日本語のかな（自社情報の日本語のページから混ざりやすい）が残っていないか
+        main = body.to_s.split(/^## (?:참고 자료|參考資料|参考資料)\s*$/).first.to_s
+        # 自社のサービス名は日本語のままのことがあるため、かなの確認から外す
+        Array(allowed).compact_blank.each { |name| main = main.gsub(name, "") }
+        mixed = main.lines.map(&:strip).select { |l| l.match?(/[\p{Hiragana}\p{Katakana}]/) }.first(5)
+        issues << "#{flow_lang == :ko ? "韓国語" : "繁体字"}の記事に日本語が混じっている（#{mixed.map { |l| l[0, 40] }.join(" / ")}）。見出しを含め、該当箇所をすべて#{flow_lang == :ko ? "自然な韓国語" : "自然な繁体字"}に直す" if mixed.any?
+      end
       tables = markdown_table_count(body)
       issues << "表が#{tables}個ある。一番役立つ1つだけを残し、ほかは文章か箇条書きに直す" if tables > 1
-      toc_count = body.to_s.scan(/^## (目次|Table of Contents)\s*$/).size
+      toc_count = body.to_s.scan(/^## (目次|Table of Contents|Contents|목차|目錄)\s*$/).size
       issues << "目次が#{toc_count}回出ている。1回にする" if toc_count > 1
       return evaluation if issues.empty?
 
@@ -1165,6 +1186,8 @@ class SeoArticlePipeline
 
     def writing_prompt(column, type, brief, research, lang, insights = [], related = [])
       return writing_prompt_en(column, type, brief, research, insights, related) if lang == :en
+      return writing_prompt_ko(column, type, brief, research, insights, related) if lang == :ko
+      return writing_prompt_zh(column, type, brief, research, insights, related) if lang == :zh
 
       requirements_by_id = Array(research[:requirements]).index_by { |r| r[:id] }
       language_rule = lang == :en ? "英語（自然なアメリカ英語）で書く。文字数は語数で数える" : "日本語で書く。です・ます調"
@@ -1352,7 +1375,8 @@ class SeoArticlePipeline
 
     # 末尾の注記はプログラムが付けたもの。点検のAIが作り話と取り違えても、問題に数えない
     def about_price_note?(quote)
-      quote.to_s.include?(PRICE_NOTE.first(14)) || quote.to_s.start_with?("※各社の料金と条件は") || quote.to_s.include?("were checked on each company's official website")
+      quote.to_s.include?(PRICE_NOTE.first(14)) || quote.to_s.start_with?("※各社の料金と条件は") || quote.to_s.include?("were checked on each company's official website") ||
+        quote.to_s.include?(PRICE_NOTE_KO_TAIL.first(12)) || quote.to_s.include?(PRICE_NOTE_ZH_TAIL.first(8))
     end
 
     # 運営者自身の結果として書かれた文が、登録された一次情報に本当にあるかを1文ずつ確かめる（作り話の検出）
@@ -1386,7 +1410,7 @@ class SeoArticlePipeline
         #{sources.presence || "（なし）"}
 
         【記事】
-        #{body.to_s.sub(/\n## (参考資料|References)\n.*\z/m, "").truncate(80_000)}
+        #{body.to_s.sub(/\n## (参考資料|References|참고 자료|參考資料)\n.*\z/m, "").truncate(80_000)}
 
         【出力（JSONのみ）】
         { "unsupported": [ { "kind": "first_hand または citation", "quote": "記事の該当箇所（短く）", "reason": "一次情報・出典と違う点", "severity": "high または low" } ] }
@@ -1458,7 +1482,7 @@ class SeoArticlePipeline
       payload = {
         model: eval_model,
         messages: [
-          { role: "system", content: GptGenerationLocale.english? ? evaluation_system_prompt_en : "あなたは専門メディアの編集長です。公開してよい品質かを厳しく判定し、指定のJSONだけを返します。" },
+          { role: "system", content: (flow_foreign? ? send("evaluation_system_prompt_#{flow_lang}") : "あなたは専門メディアの編集長です。公開してよい品質かを厳しく判定し、指定のJSONだけを返します。") },
           { role: "user", content: strict_evaluation_prompt(column, body, brief, insights, sources) + (questions ? questions_prompt(questions) : "") }
         ],
         response_format: { type: "json_object" }
@@ -1500,7 +1524,7 @@ class SeoArticlePipeline
     end
 
     def strict_evaluation_prompt(column, body, brief, insights, sources = "")
-      return strict_evaluation_prompt_en(column, body, brief, insights, sources) if GptGenerationLocale.english?
+      return send("strict_evaluation_prompt_#{flow_lang}", column, body, brief, insights, sources) if flow_foreign?
 
       <<~PROMPT
         次の記事を、専門メディアの編集長として点検し、公開前に直すべき問題をすべて挙げてください。点数は付けなくてよい（問題の種類と数から計算します）。
@@ -1685,11 +1709,11 @@ class SeoArticlePipeline
         keywords = [brief["keyword"], *Array(brief["related_keywords"])]
         text = text.gsub(/^(\#{2,3} )(.+)$/) { "#{Regexp.last_match(1)}#{naturalize_query(Regexp.last_match(2), keywords)}" }
       end
-      if lang == :en
+      if (words = LANG_TEXTS[lang])
         # 「[5] [1] [2] [5]」のように並んだ出典番号の重複をまとめる
         text = text.gsub(/(?:[ \t]*\[\d+\])+/) { |group| " " + group.scan(/\[\d+\]/).uniq.join(" ") }
-        # 日本語の決まり見出しが残った場合は英語に直す
-        text = text.gsub(/^(\#{2,3}) *よくある質問 *$/, "\\1 Frequently Asked Questions").gsub(/^(\#{2,3}) *まとめ *$/, "\\1 Summary")
+        # 日本語の決まり見出しが残った場合は、その言語に直す
+        text = text.gsub(/^(\#{2,3}) *よくある質問 *$/, "\\1 #{words[:faq]}").gsub(/^(\#{2,3}) *まとめ *$/, "\\1 #{words[:summary]}")
       end
       text = dedupe_paragraphs(text)
       text = remove_empty_sections(text)
@@ -1722,17 +1746,22 @@ class SeoArticlePipeline
           order << key unless order.include?(key)
           order.index(key) + 1
         end
-        numbers.empty? ? "" : numbers.uniq.map { |n| lang == :en ? " [#{n}]" : "［#{n}］" }.join
+        numbers.empty? ? "" : numbers.uniq.map { |n| lang == :ja ? "［#{n}］" : " [#{n}]" }.join
       end
       replaced = replaced.gsub(/(［\d+］)\1+/, "\\1").gsub(/( \[\d+\])\1+/, "\\1")
 
       if unnamed
-        note = lang == :en ? "#{PRICE_NOTE_EN_HEAD} #{Time.current.strftime("%B %Y")}." : "※各社の料金と条件は、#{Time.current.strftime("%Y年%-m月")}に#{PRICE_NOTE}"
+        note = case lang
+               when :en then "#{PRICE_NOTE_EN_HEAD} #{Time.current.strftime("%B %Y")}.*"
+               when :ko then "*각 업체의 요금과 조건은 #{Time.current.strftime("%Y년 %-m월")} #{PRICE_NOTE_KO_TAIL}*"
+               when :zh then "*各公司的價格與條件，為#{Time.current.strftime("%Y年%-m月")}#{PRICE_NOTE_ZH_TAIL}*"
+               else "※各社の料金と条件は、#{Time.current.strftime("%Y年%-m月")}に#{PRICE_NOTE}"
+               end
         replaced = "#{replaced.rstrip}\n\n#{note}"
       end
       return replaced if order.empty?
 
-      heading = lang == :en ? "References" : "参考資料"
+      heading = LANG_TEXTS.dig(lang, :references) || "参考資料"
       refs = order.each_with_index.map do |key, i|
         fact = facts.find { |f| citation_key(f[:source_url]) == key }
         url = fact[:source_url]
@@ -1825,7 +1854,7 @@ class SeoArticlePipeline
         読者の疑問に最短で正確に答え、確認できる事実だけを書きます。水増し、宣伝、作り話はしません。
         #{json ? "出力はJSONオブジェクトのみ。" : "出力は記事本文のMarkdownのみ。"}
       SYSTEM
-      system = system_prompt_en(json) if GptGenerationLocale.english?
+      system = send("system_prompt_#{flow_lang}", json) if flow_foreign?
 
       return anthropic_chat(model, system, prompt, max_tokens: max_tokens, timeout: timeout) if anthropic_model?(model)
       return gemini_chat(model, system, prompt, json: json, max_tokens: max_tokens, timeout: timeout) if gemini_model?(model)
@@ -1846,8 +1875,9 @@ class SeoArticlePipeline
       text
     end
 
+    # 日本語の記事か（「海外SEO 費用」を「海外SEOの費用」に直す処理などは日本語だけに使う）
     def lang_ja?(_column)
-      !GptGenerationLocale.english?
+      flow_lang == :ja
     end
 
     def anthropic_chat(model, system, prompt, max_tokens:, timeout:)

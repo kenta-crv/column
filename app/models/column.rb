@@ -147,8 +147,8 @@ class Column < ApplicationRecord
   PUBLIC_GENERATION_MODES = %w[default comparison recommendation].freeze
   ALL_GENERATION_MODES = %w[default comparison recommendation note qiita zenn].freeze
   INTERNAL_GENERATION_MODES = %w[note qiita zenn].freeze
-  LANGUAGES = %w[ja en hiragana].freeze
-  SELECTABLE_LANGUAGES = %w[ja en].freeze
+  LANGUAGES = %w[ja en hiragana ko zh-TW].freeze
+  SELECTABLE_LANGUAGES = %w[ja en ko zh-TW].freeze
   DEFAULT_LANGUAGE = "ja"
 
   scope :for_language, ->(lang) { where(language: normalize_language(lang)) }
@@ -162,6 +162,8 @@ class Column < ApplicationRecord
   def self.normalize_generation_mode_for(mode, language: nil)
     normalized = normalize_generation_mode(mode)
     return "default" if english_language?(language) && INTERNAL_GENERATION_MODES.include?(normalized)
+    # 韓国語・繁体字は通常の生成（SeoArticlePipeline）だけに対応している（比較・自社宣伝などの生成は日本語と英語の指示しか無い）
+    return "default" if %w[ko zh-TW].include?(normalize_language(language))
 
     normalized
   end

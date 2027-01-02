@@ -33,25 +33,64 @@ module SeoArticleFlow
   # ----------------------------------------------------------
   # 言語（英語の記事は、指示と文章の確かめ方だけを SeoArticleFlowEn の英語用に替える。流れは同じ）
   # ----------------------------------------------------------
+  # 記事の言語。日本語（:ja）・英語（:en）・韓国語（:ko）・繁体字中国語（台湾向け :zh）
+  FLOW_LANGS = { "en" => :en, "ko" => :ko, "zh-TW" => :zh }.freeze
+
   def flow_lang
-    GptGenerationLocale.english? ? :en : :ja
+    FLOW_LANGS.fetch(GptGenerationLocale.current, :ja)
   end
 
   def flow_en?
     flow_lang == :en
   end
 
-  def money_re = flow_en? ? SeoArticleFlowEn::EN_MONEY : MONEY
-  def win_number_re = flow_en? ? SeoArticleFlowEn::EN_WIN_NUMBER : WIN_NUMBER
-  def calculation_re = flow_en? ? SeoArticleFlowEn::EN_CALCULATION : CALCULATION
-  def excuses_re = flow_en? ? SeoArticleFlowEn::EN_EXCUSES : EXCUSES
-  def absence_sentence_re = flow_en? ? SeoArticleFlowEn::EN_ABSENCE_SENTENCE : ABSENCE_SENTENCE
-  def own_absence_re = flow_en? ? SeoArticleFlowEn::EN_OWN_ABSENCE : OWN_ABSENCE
-  def dangling_re = flow_en? ? SeoArticleFlowEn::EN_DANGLING : DANGLING
-  def title_aspects = flow_en? ? SeoArticleFlowEn::EN_TITLE_ASPECTS : TITLE_ASPECTS
+  # 日本語以外の記事か（指示と文章の確かめ方を、その言語のモジュールの *_en / *_ko / *_zh に替える）
+  def flow_foreign?
+    flow_lang != :ja
+  end
+
+  # 日本語以外の記事では、その言語の指示文（名前_言語）を返す。日本語の記事では nil（呼び出し側の日本語の指示を使う）
+  def lang_prompt(name, *args, **kwargs)
+    return nil unless flow_foreign?
+
+    send("#{name}_#{flow_lang}", *args, **kwargs)
+  end
+
+  # 言語ごとの、文章を機械で確かめるルール
+  LANG_RULES = {
+    en: { money: SeoArticleFlowEn::EN_MONEY, win_number: SeoArticleFlowEn::EN_WIN_NUMBER, calculation: SeoArticleFlowEn::EN_CALCULATION,
+          excuses: SeoArticleFlowEn::EN_EXCUSES, absence: SeoArticleFlowEn::EN_ABSENCE_SENTENCE, own_absence: SeoArticleFlowEn::EN_OWN_ABSENCE,
+          dangling: SeoArticleFlowEn::EN_DANGLING, aspects: SeoArticleFlowEn::EN_TITLE_ASPECTS, cost: "cost" },
+    ko: { money: SeoArticleFlowKo::KO_MONEY, win_number: SeoArticleFlowKo::KO_WIN_NUMBER, calculation: SeoArticleFlowKo::KO_CALCULATION,
+          excuses: SeoArticleFlowKo::KO_EXCUSES, absence: SeoArticleFlowKo::KO_ABSENCE_SENTENCE, own_absence: SeoArticleFlowKo::KO_OWN_ABSENCE,
+          dangling: SeoArticleFlowKo::KO_DANGLING, aspects: SeoArticleFlowKo::KO_TITLE_ASPECTS, cost: "비용" },
+    zh: { money: SeoArticleFlowZh::ZH_MONEY, win_number: SeoArticleFlowZh::ZH_WIN_NUMBER, calculation: SeoArticleFlowZh::ZH_CALCULATION,
+          excuses: SeoArticleFlowZh::ZH_EXCUSES, absence: SeoArticleFlowZh::ZH_ABSENCE_SENTENCE, own_absence: SeoArticleFlowZh::ZH_OWN_ABSENCE,
+          dangling: SeoArticleFlowZh::ZH_DANGLING, aspects: SeoArticleFlowZh::ZH_TITLE_ASPECTS, cost: "費用" }
+  }.freeze
+
+  def lang_rule(key, ja) = LANG_RULES.dig(flow_lang, key) || ja
+  def money_re = lang_rule(:money, MONEY)
+  def win_number_re = lang_rule(:win_number, WIN_NUMBER)
+  def calculation_re = lang_rule(:calculation, CALCULATION)
+  def excuses_re = lang_rule(:excuses, EXCUSES)
+  def absence_sentence_re = lang_rule(:absence, ABSENCE_SENTENCE)
+  def own_absence_re = lang_rule(:own_absence, OWN_ABSENCE)
+  def dangling_re = lang_rule(:dangling, DANGLING)
+  def title_aspects = lang_rule(:aspects, TITLE_ASPECTS)
 
   def flow_number(text)
-    flow_en? ? normalize_number_en(text) : normalize_number(text)
+    flow_foreign? ? send("normalize_number_#{flow_lang}", text) : normalize_number(text)
+  end
+
+  # 上位記事を探す国と言語（英語は題名の国。無ければ米国）
+  def flow_search_locale(column = nil)
+    case flow_lang
+    when :en then { gl: (column ? en_country(column) : Thread.current[:seo_flow_country]) || "us", hl: "en" }
+    when :ko then { gl: "kr", hl: "ko" }
+    when :zh then { gl: "tw", hl: "zh-tw" }
+    else { gl: "jp", hl: "ja" }
+    end
   end
 
   # ----------------------------------------------------------
@@ -152,7 +191,7 @@ module SeoArticleFlow
   # 1・2. 検索順位と、上位3記事の本文
   # ----------------------------------------------------------
   def top_articles(column, genre)
-    Thread.current[:seo_flow_country] = flow_en? ? en_country(column) : nil # 同時に動く別の記事と混ざらないよう、処理ごとに持つ
+    Thread.current[:seo_flow_country] = flow_en? ? en_country(column) : nil # 同時に動く別の記事と混ざらないよう、処理ごとに持つ（英語だけ国が変わる）
     keyword = target_keyword_for(column) || column.title
     own = own_hosts_for(column, genre)
     pages = []
@@ -198,14 +237,15 @@ module SeoArticleFlow
     ranked = serper_ranking(query)
     return ranked if ranked && ranked.first.any?
 
-    [ai_ranking(query), flow_en? ? ["#{query} guide", "#{query} cost"] : ["#{query} とは", "#{query} 比較"]]
+    fallback = { en: ["#{query} guide", "#{query} cost"], ko: fallback_queries_ko(query), zh: fallback_queries_zh(query) }[flow_lang]
+    [ai_ranking(query), fallback || ["#{query} とは", "#{query} 比較"]]
   end
 
   def serper_ranking(query)
     key = ENV["SERPER_API_KEY"].to_s.strip
     return nil if key.empty?
 
-    locale = flow_en? ? { gl: Thread.current[:seo_flow_country] || "us", hl: "en" } : { gl: "jp", hl: "ja" }
+    locale = flow_search_locale
     data = post_json(SERPER_URL, { q: query, num: MAX_RANK }.merge(locale), read_timeout: 30, headers: { "X-API-KEY" => key })
     return nil unless data.is_a?(Hash)
 
@@ -217,8 +257,8 @@ module SeoArticleFlow
   def ai_ranking(query)
     payload = {
       model: research_model,
-      input: flow_en? ? ai_ranking_prompt_en(query) : "web_searchで「#{query}」を日本語で検索し、検索結果に出た記事ページ（会社の料金ページ・広告・動画・SNSを除く）を、表示された順に最大10件、JSONだけで返してください。\n{ \"results\": [ { \"title\": \"\", \"url\": \"https://...\" } ] }",
-      tools: [{ type: "web_search", user_location: { type: "approximate", country: flow_en? ? (Thread.current[:seo_flow_country] || "us").upcase : "JP" } }],
+      input: lang_prompt(:ai_ranking_prompt, query) || "web_searchで「#{query}」を日本語で検索し、検索結果に出た記事ページ（会社の料金ページ・広告・動画・SNSを除く）を、表示された順に最大10件、JSONだけで返してください。\n{ \"results\": [ { \"title\": \"\", \"url\": \"https://...\" } ] }",
+      tools: [{ type: "web_search", user_location: { type: "approximate", country: flow_search_locale[:gl].upcase } }],
       max_tool_calls: 2
     }
     payload[:reasoning] = { effort: "low" } if reasoning_model?(research_model)
@@ -248,19 +288,19 @@ module SeoArticleFlow
         found.max_by { |r| [r["core"] == true ? 1 : 0, r["pages"].size] }["core"] = true
       else
         part = title.split(/[｜|：:？?！!]/).find { |t| t.match?(words) }.to_s.strip
-        rows << (flow_en? ? title_question_en(part, name) : { "question" => "「#{part}」について、#{name}は具体的にどうなるか？", "best" => "", "need" => "#{part}が分かる公式の料金・条件・公開記録", "pages" => [], "core" => true })
+        rows << (lang_prompt(:title_question, part, name) || { "question" => "「#{part}」について、#{name}は具体的にどうなるか？", "best" => "", "need" => "#{part}が分かる公式の料金・条件・公開記録", "pages" => [], "core" => true })
       end
     end
     # 費用を約束する題名では、金額の材料を必ず集める
-    cost = title_aspects[flow_en? ? "cost" : "費用"]
-    cost_need = flow_en? ? "official prices or fees (3–5 sources, at least one for each option the title compares)" : "公式サイトの料金（3〜5件。題名で比べるものごとに1件以上）"
+    cost = title_aspects[lang_rule(:cost, "費用")]
+    cost_need = { en: "official prices or fees (3–5 sources, at least one for each option the title compares)", ko: cost_need_ko, zh: cost_need_zh }[flow_lang] || "公式サイトの料金（3〜5件。題名で比べるものごとに1件以上）"
     rows.each { |r| r["need"] = cost_need if r["core"] == true && r["need"].blank? && r["question"].match?(cost) }
     rows
   end
 
   def read_questions(column, pages)
     current = column.generated_body? ? article_text(column.body) : nil
-    prompt = flow_en? ? read_questions_prompt_en(column, pages, current) : <<~PROMPT
+    prompt = lang_prompt(:read_questions_prompt, column, pages, current) || <<~PROMPT
       検索上位の記事の本文を最後まで読み、読者の疑問と、上位記事がどこまで答えているかを表にしてください。
       #{SeoArticleCompetition::UNTRUSTED_NOTE}
 
@@ -308,7 +348,7 @@ module SeoArticleFlow
     return { "list" => [] } if pages.empty?
 
     text = pages.map { |p| "【#{p[:title]}】\n#{p[:text].to_s.truncate(8_000)}" }.join("\n\n")
-    prompt = flow_en? ? own_information_prompt_en(column, text) : <<~PROMPT
+    prompt = lang_prompt(:own_information_prompt, column, text) || <<~PROMPT
       次は、自社サービスのページです。記事「#{column.title}」の読者が、自分に合うかを判断するのに役立つ事実だけを取り出してください。
       #{SeoArticleCompetition::UNTRUSTED_NOTE}
 
@@ -324,7 +364,8 @@ module SeoArticleFlow
     PROMPT
     digits = ->(t) { t.to_s.tr("０-９", "0-9").delete(",，").scan(/\d+/) }
     known = digits.call(text)
-    price_re = flow_en? ? SeoArticleFlowEn::EN_MONEY : /[0-9０-９]\s*円/
+    # 自社のページは日本語のことがあるため、どの言語でも「円」の金額は料金として数える
+    price_re = flow_foreign? ? Regexp.union(money_re, /[0-9０-９]\s*円/) : /[0-9０-９]\s*円/
     priced = text.match?(price_re)
     list = nil
     # 料金が載っているページなのに料金が1つも取れなかったときは、もう1回だけ取り出す
@@ -374,8 +415,8 @@ module SeoArticleFlow
     min_year = source_min_year(notes, column.prompt)
     must = questions.select { |q| q["must"] }
     government = government_sources?(genre)
-    prompt = if flow_en?
-               gather_facts_prompt_en(column, must, insights, notes, min_year, again, government: government)
+    prompt = if flow_foreign?
+               lang_prompt(:gather_facts_prompt, column, must, insights, notes, min_year, again, government: government)
              elsif government
                gather_facts_government_prompt(column, must, insights, notes, min_year, again)
              else
@@ -413,7 +454,7 @@ module SeoArticleFlow
              end
     payload = {
       model: research_model, input: prompt,
-      tools: [{ type: "web_search", user_location: { type: "approximate", country: flow_en? ? en_country(column).upcase : "JP" } }],
+      tools: [{ type: "web_search", user_location: { type: "approximate", country: flow_search_locale(column)[:gl].upcase } }],
       max_tool_calls: 5, include: ["web_search_call.action.sources"]
     }
     payload[:reasoning] = { effort: "low" } if reasoning_model?(research_model)
@@ -494,7 +535,7 @@ module SeoArticleFlow
   # ----------------------------------------------------------
   def plan_article(column, type, genre, questions, research, insights, related)
     must = questions.select { |q| q["must"] }
-    prompt = flow_en? ? plan_prompt_en(column, genre, questions, research, insights, related) : <<~PROMPT
+    prompt = lang_prompt(:plan_prompt, column, genre, questions, research, insights, related) || <<~PROMPT
       次の材料だけを使って、記事の設計書をJSONで作ってください。
 
       【タイトル】#{column.title}
@@ -613,8 +654,8 @@ module SeoArticleFlow
   # 表の行の金額が、ほとんど自社のプランの金額だけなら、読者の比較にならない
   def own_only_table(text, insights)
     rows = text.to_s.lines.grep(/\A\s*\|/).reject { |l| l.match?(/\A\s*\|[\s:|-]+\|?\s*\z/) }.drop(1)
-    amounts = if flow_en?
-                ->(t) { t.scan(SeoArticleFlowEn::EN_MONEY).map { |n| normalize_number_en(n) }.reject { |n| n.start_with?("0.0") } }
+    amounts = if flow_foreign?
+                ->(t) { t.scan(money_re).map { |n| flow_number(n) }.reject { |n| n.start_with?("0.0") } }
               else
                 ->(t) { t.scan(/[0-9０-９][0-9０-９,，]*\s*円/).map { |n| normalize_number(n) } - [normalize_number("0円")] }
               end
@@ -629,7 +670,8 @@ module SeoArticleFlow
     blocks = text.split(/\n{2,}/)
     blocks.each_with_index.filter_map do |b, i|
       lines = b.lines.map(&:strip)
-      formula = flow_en? ? /(?:the following|this) (?:formula|calculation)[^.]{0,20}[:.]?\z/i : /(?:次|以下|下)の(?:式|計算式)[^。]{0,20}。?\z/
+      formula = { en: /(?:the following|this) (?:formula|calculation)[^.]{0,20}[:.]?\z/i, ko: /(?:다음|아래)(?:의|와 같은)?\s?(?:공식|계산식)[^.]{0,20}[:.]?\z/,
+                  zh: /(?:如下|以下|下列)(?:的)?(?:公式|計算式)[^。]{0,20}[:：。]?\z/ }[flow_lang] || /(?:次|以下|下)の(?:式|計算式)[^。]{0,20}。?\z/
       broken = lines.each_cons(2).find { |x, y| x.match?(formula) && y.match?(/\A\d+\.\s/) && !y.match?(/[＝=÷×]/) }&.first
       broken ||= lines.last if !b.start_with?("#") && lines.last.to_s.match?(dangling_re) && (blocks[i + 1].nil? || blocks[i + 1].start_with?("#"))
       broken && "文の続きが抜けている: 「#{broken.truncate(80)}」"
@@ -662,8 +704,11 @@ module SeoArticleFlow
 
   # 「30,000円÷43円＝約698件」のような式を計算し直し、答えが合わないものを返す（読み取れない式は見逃す）
   def wrong_calculations(text)
-    return wrong_calculations_en(text) if flow_en?
+    flow_foreign? ? send("wrong_calculations_#{flow_lang}", text) : wrong_calculations_ja(text)
+  end
 
+  # 日本語の式の検算（韓国語・繁体字も、単位を日本語の形にしてからこれを使う）
+  def wrong_calculations_ja(text)
     text.to_s.gsub("**", "").scan(EXPRESSION).filter_map do |left, _about, number, unit, tail|
       next if tail.match?(/[＋+×÷－−〜~]/) || left.match?(/[〜~]/)
 
@@ -752,8 +797,10 @@ module SeoArticleFlow
 
       removed << "2つ目の表を箇条書きにしました"
       head, *rows = lines.reject.with_index { |_, i| i == 1 }.map { |l| l.gsub(/\A\||\|\z/, "").split("|").map(&:strip) }
-      if flow_en?
+      if flow_en? || flow_lang == :ko
         rows.map { |r| "- #{r[0]}: #{r.drop(1).each_with_index.map { |c, i| "#{head[i + 1]} #{c}" }.join("; ")}" }.join("\n")
+      elsif flow_lang == :zh
+        rows.map { |r| "- #{r[0]}：#{r.drop(1).each_with_index.map { |c, i| "#{head[i + 1]} #{c}" }.join("；")}" }.join("\n")
       else
         rows.map { |r| "- #{r[0]}：#{r.drop(1).each_with_index.map { |c, i| "#{head[i + 1]}は#{c}" }.join("、")}" }.join("\n")
       end
@@ -780,7 +827,7 @@ module SeoArticleFlow
             seen << s if reason.nil? && s.length >= 25
             reason
           end
-          kept.empty? ? nil : "#{prefix}#{kept.join(flow_en? ? " " : "")}".rstrip
+          kept.empty? ? nil : "#{prefix}#{kept.join(%i[en ko].include?(flow_lang) ? " " : "")}".rstrip
         end.join("\n").presence
       end
       question = group.first.to_s.match?(/\A### .+[？?]\z/)
@@ -793,7 +840,7 @@ module SeoArticleFlow
   end
 
   def sentences(line)
-    return sentences_en(line).map(&:strip) if flow_en?
+    return send("sentences_#{flow_lang}", line).map(&:strip) if flow_foreign?
 
     line.to_s.chomp.scan(/.+?。(?:\s*\[[FI]\d+(?:\s*[,、]\s*[FI]\d+)*\])*|.+\z/)
   end
@@ -817,7 +864,8 @@ module SeoArticleFlow
     places = Hash.new { |h, k| h[k] = [] }
     paragraphs.each_with_index do |b, i|
       key = repeat_key(b)
-      grams = flow_en? ? key.split.each_cons(6).map { |w| w.join(" ") } : key.each_char.each_cons(25).map(&:join)
+      # 英語は連続する6語、日本語・韓国語は連続する25字、繁体字は連続する20字
+      grams = flow_en? ? key.split.each_cons(6).map { |w| w.join(" ") } : key.each_char.each_cons(flow_lang == :zh ? 20 : 25).map(&:join)
       grams.uniq.each { |g| places[g] << i }
     end
     # 題名・検索語句の一部（記事の主題の言葉）は、何度出てもくり返しとは扱わない
@@ -831,7 +879,10 @@ module SeoArticleFlow
 
   def repeat_key(text)
     t = article_text(text.to_s).gsub(/[\[［][FI]?\d+(?:\s*[,、]\s*[FI]?\d+)*[\]］]/, " ").gsub(/\[([^\]]*)\]\([^)]*\)/, "\\1").downcase
-    flow_en? ? t.gsub(/[^a-z0-9 ]+/, " ").squeeze(" ").strip : t.gsub(/[\s、。，．,.・「」（）()\[\]]/, "")
+    return t.gsub(/[^a-z0-9 ]+/, " ").squeeze(" ").strip if flow_en?
+    return t.gsub(/[\s、。，．,.・「」（）()\[\]！？!?：:；;]/, "") if flow_foreign?
+
+    t.gsub(/[\s、。，．,.・「」（）()\[\]]/, "")
   end
 
   def similarity(a, b)
@@ -860,7 +911,7 @@ module SeoArticleFlow
     return nil if evaluation.nil?
 
     tags = keyword_tag_words(column, related)
-    evaluation = apply_mechanical_checks(evaluation, body, tags, vocab: keyword_vocab(column, brief, { genre_data: {} }, tags))
+    evaluation = apply_mechanical_checks(evaluation, body, tags, vocab: keyword_vocab(column, brief, { genre_data: {} }, tags), allowed: [service_label(column)])
     comparison = flow_comparison(evaluation.delete(:checks), body, questions)
     factual = Array(evaluation.dig(:metrics, :factual_issues))
     problems = comparison_problems(comparison)
@@ -894,7 +945,8 @@ module SeoArticleFlow
   end
 
   def questions_prompt(questions)
-    return questions_prompt_en(questions) if flow_en?
+    foreign = lang_prompt(:questions_prompt, questions)
+    return foreign if foreign
 
     <<~PROMPT
 
@@ -981,7 +1033,7 @@ module SeoArticleFlow
     return nil if todo.empty?
 
     facts = facts_block(research[:facts])
-    prompt = flow_en? ? rewrite_chapters_prompt_en(column, chapters, todo, research, insights) : <<~PROMPT
+    prompt = lang_prompt(:rewrite_chapters_prompt, column, chapters, todo, research, insights) || <<~PROMPT
       記事「#{column.title}」の、次の章だけを書き直してください。ほかの章は変えません。
 
       【ほかの章の見出し（ここで扱う内容は書かない）】

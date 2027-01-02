@@ -12,7 +12,7 @@ class HiraganaArticleGenerationPipelineTest < ActiveSupport::TestCase
       language: "hiragana"
     )
 
-    assert_equal %w[ja en], Column::SELECTABLE_LANGUAGES
+    assert_equal %w[ja en ko zh-TW], Column::SELECTABLE_LANGUAGES
     refute_includes Column::SELECTABLE_LANGUAGES, "hiragana"
     assert saved.hiragana_article?
     assert_equal "hiragana", Column.language_for_save("hiragana", saved)

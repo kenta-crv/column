@@ -27,15 +27,27 @@ module GptGenerationLocale
     current == "hiragana"
   end
 
+  def korean?
+    current == "ko"
+  end
+
+  def traditional_chinese?
+    current == "zh-TW"
+  end
+
   TOC_HEADING_JA = "目次"
   TOC_HEADING_EN = "Contents"
   TOC_HEADING_HIRAGANA = "もくじ"
-  TOC_HEADINGS = [TOC_HEADING_JA, TOC_HEADING_EN, TOC_HEADING_HIRAGANA].freeze
+  TOC_HEADING_KO = "목차"
+  TOC_HEADING_ZH = "目錄"
+  TOC_HEADINGS = [TOC_HEADING_JA, TOC_HEADING_EN, TOC_HEADING_HIRAGANA, TOC_HEADING_KO, TOC_HEADING_ZH].freeze
 
   def toc_heading
     case current
     when "en" then TOC_HEADING_EN
     when "hiragana" then TOC_HEADING_HIRAGANA
+    when "ko" then TOC_HEADING_KO
+    when "zh-TW" then TOC_HEADING_ZH
     else TOC_HEADING_JA
     end
   end
@@ -58,6 +70,12 @@ module GptGenerationLocale
         .sub(/^##[[:space:]]*目次[[:space:]]*$/, "## #{TOC_HEADING_HIRAGANA}")
         .gsub(/^##[[:space:]]*Contents[[:space:]]*$/, "## #{TOC_HEADING_HIRAGANA}")
         .gsub(/^##[[:space:]]*Conclusion[[:space:]]*$/, "## まとめ")
+    when "ko"
+      text.sub(/^##[[:space:]]*(?:目次|Contents)[[:space:]]*$/, "## #{TOC_HEADING_KO}")
+          .gsub(/^##[[:space:]]*まとめ[[:space:]]*$/, "## 요약")
+    when "zh-TW"
+      text.sub(/^##[[:space:]]*(?:目次|Contents)[[:space:]]*$/, "## #{TOC_HEADING_ZH}")
+          .gsub(/^##[[:space:]]*まとめ[[:space:]]*$/, "## 總結")
     else
       text
     end
@@ -81,7 +99,8 @@ module GptGenerationLocale
     return text if hiragana? || language_locked_prompt?(text)
 
     pack = GptPromptPack.for(current)
-    return text unless pack.exist?("wrap")
+    # 韓国語・繁体字には包み込み用の指示のファイルが無い（記事の指示は SeoArticleFlowKo / Zh が最初からその言語で書く）
+    return text unless pack.path.exist? && pack.exist?("wrap")
 
     pack.render("wrap", task: neutralize_task(text))
   end
