@@ -143,6 +143,16 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     assert_no_match(/上位記事に勝っている疑問が/, run.info[:problems].to_a.join)
   end
 
+  test "同じ列挙が3つ以上の段落でくり返されていれば問題にし、2回目以降の章を直す" do
+    list = "見積書、発注書、納品書、請求書、領収書の5つを必ず同じ順番でそろえておく"
+    raw = "## A\n\nまず#{list}。\n\n## B\n\n次に#{list}ことが大切です。\n\n## C\n\n最後も#{list}。"
+    problems = P.repeated_points(raw)
+    assert_match(/同じ内容のくり返し/, problems.join)
+    best = { "comparison" => { "items" => [], "extras" => [], "win" => 0 }, "problems" => problems, "metrics" => {} }
+    assert_equal [1, 2], P.chapters_to_fix(P.split_chapters(raw), best, { "outline" => [] }).keys.sort
+    assert_empty P.repeated_points("## A\n\n普通の文章です。\n\n## B\n\n別の文章です。")
+  end
+
   test "公開中の記事より内容が大きく減る差し替えは合格にしない" do
     column, error, _calls, run = run_article(body: "今の記事の文章です。" * 400, strict: true)
     assert_kind_of P::QualityGateError, error
@@ -361,9 +371,12 @@ class SeoArticleFlowTest < ActiveSupport::TestCase
     assert_includes text, "43円です"
     assert_equal ["Q1"], P.missing_wins("## 費用\n\n総額で比べます。", brief).map { |w| w[:id] }
     assert_empty P.missing_wins("## 費用\n\n30,000円÷43円＝約698件です。", brief)
-    comparison = { items: [{ id: "Q1", question: "費用はいくらか", must: true, verdict: "even", quote: "", best: "相場", missing: "" }], extras: %w[a b c], win: 0, even: 1, lose: 0 }
+    comparison = { items: [{ id: "Q1", question: "費用はいくらか", must: true, verdict: "lose", quote: "", best: "相場", missing: "" }], extras: %w[a b c], win: 0, even: 0, lose: 1 }
     todo = P.chapters_to_fix(P.split_chapters("## 費用\n\n総額で比べます。"), { "comparison" => comparison, "metrics" => {}, "problems" => [], "missing_wins" => [] }, brief)
-    assert_includes todo.values.flatten.join, "約698件"
+    assert_includes todo.values.flatten.join, "約698件", "負けている疑問には、上回る答えを渡して直す"
+    even = comparison.merge(items: [comparison[:items].first.merge(verdict: "even")], even: 1, lose: 0)
+    missing = [{ "id" => "Q1", "h2" => "費用", "text" => "30,000円÷43円＝約698件" }]
+    assert_empty P.chapters_to_fix(P.split_chapters("## 費用\n\n総額で比べます。"), { "comparison" => even, "metrics" => {}, "problems" => [], "missing_wins" => missing }, brief), "同等の疑問は直さない"
   end
 
   test "材料の無い疑問だけをもう1回調べ、番号を付け直して足す" do

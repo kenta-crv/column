@@ -132,7 +132,7 @@ module SeoArticleFlowEn
       How to build the table:
       - Each row is one reader question. Merge questions that mean the same thing. 8–16 rows in total.
       - best: describe concretely what the most thorough page covers and how far it goes (number of steps, examples, what it compares, the decision rules it gives, the kinds of figures it shows). Do not copy its wording.
-      - need: the material that would have to be researched to answer better than the top pages (for example: "official fees of 3–5 exporters for RoRo and container shipping to Dar es Salaam, with what each fee includes"). Leave it empty if no research is needed.
+      - need: the material that would have to be researched to answer better than the top pages (for example: "the official fees of 3–5 providers of the service, with what each fee includes"). Leave it empty if no research is needed.
       - core: true if the row is the title's question itself. If the title promises costs, a comparison, how to choose, steps or risks, the rows that deliver that promise are also true.
       - Leave out the publishers' own promotion and calls to contact them.
       - Do not create rows that are only about penalties or legality. If there is a procedure that keeps the reader compliant, make that procedure the row.
@@ -288,8 +288,8 @@ module SeoArticleFlowEn
       - Every section must answer more concretely than the other pages. In example, write something the reader can use as it is: a worked calculation, a decision rule, a sample message or a step-by-step procedure.
       - unique: at least three things, not found at the level the other pages reach, that genuinely help the reader, and which section each goes in.
       - wins: for every must-answer question, one answer that goes beyond the other pages, written so it can be dropped into the article as it is. Every question needs one. Use one of these forms:
-        · Calculation: use amounts or counts from the usable facts and write the formula and the result, using × and ÷ (for example: USD 1,150 × 4 cars = USD 4,600). Label any assumed figure "assume".
-        · Threshold: the figure or condition at which the better choice changes (for example: from four cars per shipment, a 40ft container costs less per car than RoRo).
+        · Calculation: use amounts or counts from the usable facts and write the formula and the result, using × and ÷ (for example: [amount from a fact] × [number of units] = [result]). Label any assumed figure "assume".
+        · Threshold: the figure or condition at which the better choice changes (for example: "from N units per order, option B costs less per unit", with N worked out from the facts).
         · Sample wording: a message the reader can send, or the questions to ask.
         · Procedure: the order of steps, including days and who does what.
       - For questions about cost, quantity, time or rates, the win must be a calculation or a threshold. "Compare the total cost" or "it depends" is not a win.
@@ -323,6 +323,7 @@ module SeoArticleFlowEn
       The table below shows how far the top-ranking pages answer each reader question. Judge how the article answers each question compared with that level.
       - lose: not answered, or less concrete than the top pages / even: the same level / win: more concrete or more usable
       - Do not mark lose only because the article lacks an average or median that one of the top pages compiled itself.
+      #{"- This article uses only government and international-body sources. Do not mark lose only because it lacks a company's own prices, rates or records that no government publishes." if Thread.current[:seo_flow_government]}
       - quote: copy, word for word, the sentence in the article that your verdict is based on (at least 8 words).
       - When in doubt, choose even. Use win only when the answer to that question contains an amount, calculation, decision rule, sample message or procedure that the top pages do not have.
       - extras: content not found at any level in the table that genuinely helps the reader (worked calculations, decision rules, sample messages, procedures). No promotion, no restatements.

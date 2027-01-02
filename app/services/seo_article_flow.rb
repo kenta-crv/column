@@ -60,6 +60,7 @@ module SeoArticleFlow
   def run_flow!(column, report, strict:)
     type = column.article_type.to_s == "pillar" ? "pillar" : "child"
     genre = resolve_genre(column, flow_lang)
+    Thread.current[:seo_flow_government] = government_sources?(genre)
     related = related_articles(column, type)
     assign_target_keyword(column)
     notes = market_notes(genre, column)
@@ -100,6 +101,7 @@ module SeoArticleFlow
 
     type = column.article_type.to_s == "pillar" ? "pillar" : "child"
     genre = resolve_genre(column, flow_lang)
+    Thread.current[:seo_flow_government] = government_sources?(genre)
     insights = progress["own"] ? flow_insights(progress["own"]) : original_insights(genre, column)
     related = related_articles(column, type)
     notes = market_notes(genre, column)
@@ -150,7 +152,7 @@ module SeoArticleFlow
   # 1・2. 検索順位と、上位3記事の本文
   # ----------------------------------------------------------
   def top_articles(column, genre)
-    @flow_country = flow_en? ? en_country(column) : nil
+    Thread.current[:seo_flow_country] = flow_en? ? en_country(column) : nil # 同時に動く別の記事と混ざらないよう、処理ごとに持つ
     keyword = target_keyword_for(column) || column.title
     own = own_hosts_for(column, genre)
     pages = []
@@ -203,7 +205,7 @@ module SeoArticleFlow
     key = ENV["SERPER_API_KEY"].to_s.strip
     return nil if key.empty?
 
-    locale = flow_en? ? { gl: @flow_country || "us", hl: "en" } : { gl: "jp", hl: "ja" }
+    locale = flow_en? ? { gl: Thread.current[:seo_flow_country] || "us", hl: "en" } : { gl: "jp", hl: "ja" }
     data = post_json(SERPER_URL, { q: query, num: MAX_RANK }.merge(locale), read_timeout: 30, headers: { "X-API-KEY" => key })
     return nil unless data.is_a?(Hash)
 
@@ -216,7 +218,7 @@ module SeoArticleFlow
     payload = {
       model: research_model,
       input: flow_en? ? ai_ranking_prompt_en(query) : "web_searchで「#{query}」を日本語で検索し、検索結果に出た記事ページ（会社の料金ページ・広告・動画・SNSを除く）を、表示された順に最大10件、JSONだけで返してください。\n{ \"results\": [ { \"title\": \"\", \"url\": \"https://...\" } ] }",
-      tools: [{ type: "web_search", user_location: { type: "approximate", country: flow_en? ? (@flow_country || "us").upcase : "JP" } }],
+      tools: [{ type: "web_search", user_location: { type: "approximate", country: flow_en? ? (Thread.current[:seo_flow_country] || "us").upcase : "JP" } }],
       max_tool_calls: 2
     }
     payload[:reasoning] = { effort: "low" } if reasoning_model?(research_model)
@@ -268,7 +270,7 @@ module SeoArticleFlow
       【作り方】
       - 1行は、読者の1つの疑問にする。意味の近い疑問は1つにまとめ、全部で8〜16行にする
       - best には、一番詳しい記事が何をどこまで書いているかを具体的に書く（手順の数、例、比べている項目、判断基準、示している数字の種類）
-      - need には、上位記事より良い答えを書くために調べるべき材料を書く（例: 「成果報酬型3〜5社の公式の1件単価と、1件の条件」）。調べる必要が無ければ空にする
+      - need には、上位記事より良い答えを書くために調べるべき材料を書く（例: 「〇〇を提供する3〜5社の公式の料金と、その条件」）。調べる必要が無ければ空にする
       - core は、タイトルの疑問そのものなら true。タイトルに「費用」「選び方」「違い」などの語があれば、それに答える疑問も true
       - 記事を出している会社の宣伝・問い合わせへの誘導は入れない
       - 罰則・違法性だけの行は作らない。守るための手順があれば、その手順を1行にする
@@ -523,8 +525,8 @@ module SeoArticleFlow
       - 各章で、ほかの記事の水準より具体的に答える。読者がそのまま使える計算例・判断の基準・文例・手順を example に書く
       - unique には、ほかの記事の水準に無い、読者の役に立つ内容を3つ以上書き、どの章に入れるかを決める
       - wins には、必ず答える疑問ごとに、ほかの記事の水準に無い答えを1つ決め、本文にそのまま使える形で書く。全部の疑問に必要。次のどれかにする
-        ・計算: 使える事実の金額・件数を使い、式と答えを書く（例: 30,000円÷43円＝約698件。700件未満は同じ金額）。仮に置く数字は「仮に」と書く
-        ・境目: どちらを選ぶかが変わる数字や条件（例: 月に3件以上なら前者が安い）
+        ・計算: 使える事実の金額・件数を使い、式と答えを書く（例: 月額A円 ÷ 1件あたりB円 ＝ 約C件。A・B・Cは使える事実の数字を入れる）。仮に置く数字は「仮に」と書く
+        ・境目: どちらを選ぶかが変わる数字や条件（例: 月にN件以上なら前者が安い。Nは使える事実から計算する）
         ・文例: 相手にそのまま送れる文、または聞く質問
         ・手順: 日数や担当まで入れた順番
       - 費用・件数・期間・割合を聞いている疑問の wins は、必ず計算か境目にする。「総額で比べる」「条件による」だけの答えは wins ではない
@@ -804,6 +806,34 @@ module SeoArticleFlow
     nil
   end
 
+  # 同じ列挙・同じ確認事項・同じ依頼文が3つ以上の段落でくり返されていないか（見出し・表・参考資料は除く）。
+  # 英語は連続する6語、日本語は連続する25字が同じなら、同じ内容とみなす
+  REPEAT_MIN_PLACES = 3
+  def repeated_points(raw, column = nil)
+    title = column ? repeat_key("#{column.title} #{target_keyword_for(column)}") : ""
+    paragraphs = raw.to_s.sub(/^## (?:References|参考資料).*\z/m, "").split(/\n{2,}/)
+                    .map { |b| b.lines.reject { |l| l.start_with?("#", "|") }.map { |l| l.sub(/\A>\s?/, "") }.join }
+                    .reject { |b| b.strip.empty? }
+    places = Hash.new { |h, k| h[k] = [] }
+    paragraphs.each_with_index do |b, i|
+      key = repeat_key(b)
+      grams = flow_en? ? key.split.each_cons(6).map { |w| w.join(" ") } : key.each_char.each_cons(25).map(&:join)
+      grams.uniq.each { |g| places[g] << i }
+    end
+    # 題名・検索語句の一部（記事の主題の言葉）は、何度出てもくり返しとは扱わない
+    found = places.select { |g, idx| idx.uniq.size >= REPEAT_MIN_PLACES && !title.include?(g) }.sort_by { |_, idx| -idx.size }
+    # 同じ段落の組み合わせに出てくる語の並びは、1つのくり返しとしてまとめる
+    picked = found.each_with_object([]) { |(g, idx), list| list << [g, idx] if list.none? { |o, oi| oi.uniq.sort == idx.uniq.sort || similarity(o, g) > 0.4 } }
+    picked.first(3).map do |g, idx|
+      "同じ内容のくり返し: 「#{g.truncate(60)}」が#{idx.uniq.size}か所にある"
+    end
+  end
+
+  def repeat_key(text)
+    t = article_text(text.to_s).gsub(/[\[［][FI]?\d+(?:\s*[,、]\s*[FI]?\d+)*[\]］]/, " ").gsub(/\[([^\]]*)\]\([^)]*\)/, "\\1").downcase
+    flow_en? ? t.gsub(/[^a-z0-9 ]+/, " ").squeeze(" ").strip : t.gsub(/[\s、。，．,.・「」（）()\[\]]/, "")
+  end
+
   def similarity(a, b)
     x, y = [a, b].map { |t| t.to_s.gsub(/\[[FI]\d+\]|[\s、。「」・]/, "").each_char.each_cons(2).map(&:join).uniq }
     return 0.0 if x.empty? || y.empty?
@@ -837,6 +867,7 @@ module SeoArticleFlow
     problems.concat(standard_problems(column, raw, body, comparison))
     problems.concat(wrong_calculations(raw))
     problems.concat(own_only_table(raw, insights))
+    problems.concat(repeated_points(raw, column))
     problems.concat(factual)
     score = evaluation[:overall_score].to_f
     problems << "採点が#{score}点（基準は#{strict_min_score.to_i}点）" if score < strict_min_score
@@ -871,6 +902,7 @@ module SeoArticleFlow
       次の表は、検索上位の記事が読者の疑問にどこまで答えているかをまとめたものです。記事がそれぞれの疑問に、上位記事の水準と比べてどう答えているかを判定してください。
       - lose: 答えていない、または上位記事の水準より具体性が低い ／ even: 同じ水準 ／ win: より具体的、またはより使える
       - 上位記事を出している会社が独自に集計した平均や中央値が無いことだけで lose にしない
+      #{"- この記事は政府・国際機関の資料だけを材料にしている。会社の料金・運賃・独自の記録など、政府が公表していない情報が無いことだけで lose にしない" if Thread.current[:seo_flow_government]}
       - quote には、判定の根拠になる記事の文を30字以上そのまま抜き出す
       - 迷ったら even にする。win は、上位記事の水準に無い金額・計算・判断の基準・文例・手順が、その疑問の答えとして書かれている場合だけ
       - extras には、表のどの水準にも無い、読者に役立つ内容（計算例・判断基準・文例・手順など）を挙げる。宣伝・言い換えは入れない
@@ -1005,19 +1037,13 @@ module SeoArticleFlow
     outline = Array(brief["outline"])
     wins = plan_wins(brief).reject { |w| wrong_calculations(w[:text]).any? }.to_h { |w| [w[:id], w[:text]] }
     must = comparison[:items].select { |i| i[:must] }
-    short_of_wins = comparison[:win] < (must.size / 2.0).ceil
-    targets = must.select { |i| i[:verdict] == "lose" } + (short_of_wins ? must.select { |i| i[:verdict] == "even" } : [])
+    targets = must.select { |i| i[:verdict] == "lose" } # 直すのは負けている疑問だけ（勝ちの数は合否に使わない）
     targets.each do |i|
       plan = outline.find { |h| Array(h["requirements"]).include?(i[:id]) }
       chapter = plan && chapters.max_by { |c| similarity(c[:h2].to_s, plan["h2"]) }
       todo[chapter[:index]] << "読者の疑問「#{i[:question]}」に、もっと具体的に答える。上位記事の水準は「#{i[:best]}」。これを上回るために: #{i[:missing].presence || "計算例・判断の基準・そのまま使える文例のどれかを加える"}#{wins[i[:id]] && "。上回る答え: #{wins[i[:id]]}"}" if chapter
     end
-    Array(best["missing_wins"]).each do |w|
-      next if targets.any? { |i| i[:id] == w["id"] } || (item = must.find { |i| i[:id] == w["id"] }).nil? || item[:verdict] == "win"
-
-      chapter = chapters.max_by { |c| similarity(c[:h2].to_s, w["h2"].to_s) }
-      todo[chapter[:index]] << "読者の疑問「#{item[:question]}」に、上回る答えが入っていない: #{w["text"]}"
-    end
+    # 「同等」の疑問は直さない（負けている疑問には、上の targets で上回る答えも渡している）
     metrics = best["metrics"].deep_symbolize_keys
     (Array(metrics[:factual_issues]) + Array(metrics[:issues])).uniq.each do |issue|
       quote = squash(issue[/「(.+?)」/, 1].to_s)
@@ -1039,9 +1065,11 @@ module SeoArticleFlow
       chapter = chapters.find { |c| c[:text].include?(issue[/「(.+?)」\z/, 1].to_s.delete_suffix("...")) }
       todo[chapter[:index]] << issue if chapter
     end
-    if comparison[:extras].size < MIN_EXTRAS && (plan = outline.max_by { |h| h["example"].to_s.length })
-      chapter = chapters.max_by { |c| similarity(c[:h2].to_s, plan["h2"]) }
-      todo[chapter[:index]] << "読者がそのまま使える計算例・判断基準・文例のうち、まだ無いものを加える"
+    Array(best["problems"]).grep(/\A同じ内容のくり返し/).each do |issue|
+      phrase = issue[/「(.+?)」/, 1].to_s.delete_suffix("...")
+      hits = chapters.select { |c| repeat_key(c[:text]).include?(repeat_key(phrase)) }
+      # 2つ以上の章にまたがるときは2回目以降の章を、1つの章の中だけなら、その章を直す
+      (hits.size > 1 ? hits.drop(1) : hits).each { |c| todo[c[:index]] << "#{issue}。この章では削るか、前の章を短く参照する形にする" }
     end
     todo.to_a.sort_by.with_index { |(_, v), i| [v.any? { |t| t.start_with?("読者の疑問") } ? 0 : 1, -v.size, i] }.first(MAX_FIX_CHAPTERS).to_h
   end

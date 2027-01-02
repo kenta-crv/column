@@ -292,12 +292,13 @@ module SeoArticlePipelineEnPrompts
       - Never write question IDs such as Q1. Do not copy wording from the top pages; write in your own words.
       - Write only what the reader needs. Never write what could not be found, the limits of public information, why something cannot be compared, or how the article was made.
       - Use each amount and each company example in the one section it is assigned to. Do not repeat it in another section.
-      - In calculations, use × and ÷ and write the result after "=" (for example: USD 1,150 × 4 cars = USD 4,600). Label assumed figures with "assume".
+      - In calculations, use × and ÷ and write the result after "=" (for example: [amount from a fact] × [number of units] = [result]). Label assumed figures with "assume".
       - Opening (no heading): 60–90 words. Answer the title in the first two sentences, then say in one sentence what the reader will be able to do.
       - If the title is a question, the first sentence answers it directly.
       - Use the plan's "## " and "### " headings exactly, one per line, followed by a blank line. Do not add headings, an H1 or a table of contents.
       - Open each section with its answer, then give the reasons, example, steps or decision rule.
       - Never repeat the opening sentence of a section at the start of its first H3, and never restate a point another section has already made. Refer back briefly instead.
+      - Write each list (parts, documents, checks) and each request template once. If a later section needs it, refer back ("the areas listed above") instead of listing it again.
       - Each H3 needs at least one full paragraph of real content. Do not create an H3 for one or two sentences.
       - Table sections get one Markdown table (with a |---| row under the header) plus a sentence before and after it. Do not explain each table row again in the text. Checklist sections use "- [ ] ". Steps sections use a numbered list.
       - Use at most one table in the whole article, and only in the section whose format is table.
@@ -308,7 +309,7 @@ module SeoArticlePipelineEnPrompts
       - Put the fact ID at the end of any sentence that uses that fact, like [F1]. Use each ID only once per paragraph. Never write a number that has no fact ID.
       - Attribute naturally inside the sentence, the way a journalist would: "Tanzania's Excise Act sets an extra 15% duty on cars more than eight years old [F2]." Never write "the cited Act", "the cited proposal", "as cited", "not presented here as" or similar disclaimers.
       - Where a fact is a proposal rather than law, say so once, in plain words ("a proposal in the 2026 Finance Bill would raise this to 20%"). Do not repeat the caveat.
-      - For facts marked [DO NOT NAME THE COMPANY], never write the company or service name. Describe the offer by its terms and price instead ("one exporter charges USD 1,150 for RoRo to Dar es Salaam, including ..."). When there are several, set them side by side to show the range. Keep the fact ID.
+      - For facts marked [DO NOT NAME THE COMPANY], never write the company or service name. Describe the offer by its terms and price instead ("one provider charges [amount from the fact] for [service], including ..."). When there are several, set them side by side to show the range. Keep the fact ID.
       - Other figures from companies, blogs or research firms are attributed to their publisher, not stated as general fact.
       - If a fact covers something broader than the article topic, say what it covers.
       - Use one qualifier per claim at most. Where a fact is missing, say what the outcome depends on and what the reader should do to find out, once, instead of hedging every sentence.
